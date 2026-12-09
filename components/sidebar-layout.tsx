@@ -144,7 +144,7 @@ export default function SidebarLayout({ children }: SidebarLayoutProps) {
           </button>
         </header>
 
-        <div className="px-5 py-6 pb-28 lg:px-10 lg:py-8 max-w-[1260px] mx-auto w-full">
+        <div className="px-5 py-6 pb-28 lg:px-8 lg:py-8 2xl:px-10 max-w-[2000px] mx-auto w-full">
           {children}
         </div>
 

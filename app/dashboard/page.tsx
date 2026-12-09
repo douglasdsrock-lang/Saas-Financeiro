@@ -8,14 +8,34 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  CreditCard,
   Plus,
-  RefreshCcw
+  RefreshCcw,
+  TrendingDown,
+  TrendingUp
 } from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis
+} from 'recharts';
 import { supabase } from '@/lib/supabase';
 import { handleSupabaseError } from '@/lib/utils';
 import { format, startOfMonth, endOfMonth, subMonths, addMonths, subDays, isSameMonth } from 'date-fns';
 import { getBillCycle, clampedDate } from '@/lib/finance';
 import { ptBR } from 'date-fns/locale';
+
+// Paleta categórica validada no fundo escuro (dataviz validate_palette: todas as checagens passam).
+// Vermelho fica fora: é reservado para alerta.
+const CHART_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef'];
+const CHART_OTHER = '#5D6168';
 
 const brl = (n: number, decimals = 2) =>
   `R$ ${Number(n || 0).toLocaleString('pt-BR', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
@@ -861,7 +881,6 @@ export default function DashboardPage() {
   // ---------- Dados derivados para a tela ----------
   const isThisMonth = isSameMonth(currentDate, new Date());
   const monthLabel = format(currentDate, 'MMMM yyyy', { locale: ptBR });
-  const monthShort = format(currentDate, 'MMM', { locale: ptBR }).replace('.', '').toUpperCase();
   const todayStr = format(new Date(), 'yyyy-MM-dd');
 
   const usedPct = stats.predictedIncome > 0
@@ -871,17 +890,27 @@ export default function DashboardPage() {
     ? Math.round((stats.currentMonthInvested / stats.predictedIncome) * 100)
     : 0;
 
-  // Categorias: gasto do mês + orçamento (quando existir) num bloco só
+  // Categorias (rosca + lista): top 6 + "Outras"
+  const categoryTotal = categoryData.reduce((s: number, c: any) => s + c.value, 0);
+  const topCategories = categoryData.slice(0, 6).map((c: any, i: number) => ({ ...c, color: CHART_COLORS[i] }));
+  const restCategories = categoryData.slice(6);
+  const donutCategories = restCategories.length
+    ? [...topCategories, { name: 'Outras', value: restCategories.reduce((s: number, c: any) => s + c.value, 0), color: CHART_OTHER }]
+    : topCategories;
+  const listCategories = showAllCategories
+    ? categoryData.map((c: any, i: number) => ({ ...c, color: i < 6 ? CHART_COLORS[i] : CHART_OTHER }))
+    : donutCategories;
   const budgetByName = new Map(activeBudgets.map((b: any) => [b.name, b]));
-  const categoryRows = [
-    ...categoryData.map((c: any) => ({ name: c.name, value: c.value, limit: budgetByName.get(c.name)?.limit as number | undefined })),
-    ...activeBudgets
-      .filter((b: any) => !categoryData.some((c: any) => c.name === b.name))
-      .map((b: any) => ({ name: b.name, value: 0, limit: b.limit as number | undefined }))
-  ].sort((a, b) => b.value - a.value);
-  const maxCategory = Math.max(1, ...categoryRows.map(c => c.value));
-  const overBudget = categoryRows.filter(c => c.limit && c.value > c.limit);
-  const visibleCategories = showAllCategories ? categoryRows : categoryRows.slice(0, 7);
+  const overBudget = activeBudgets.filter((b: any) => b.limit > 0 && b.spent > b.limit);
+
+  // Cartões: cor fixa por cartão (ordem do cadastro), igual em todos os blocos
+  const cardColor = (name: string) => {
+    const i = cardsOverview.findIndex(c => c.name === name);
+    return i >= 0 ? CHART_COLORS[i % CHART_COLORS.length] : CHART_OTHER;
+  };
+  const totalDebt = cardDebtData.reduce((s: number, c: any) => s + c.value, 0);
+  const maxDebt = Math.max(1, ...cardDebtData.map((c: any) => c.value));
+  const cardsToPay = cardBillReminders.reduce((s: number, b: any) => s + b.amount, 0);
 
   // Agenda: tudo que falta pagar ou receber no mês, em ordem de data
   const dateFromDay = (day: number) =>
@@ -909,20 +938,36 @@ export default function DashboardPage() {
     })),
   ].sort((a, b) => a.date.localeCompare(b.date));
   const toPay = agenda.filter(a => !a.receive).reduce((s, a) => s + a.amount, 0);
-
-  // Projeção
-  const maxProjection = Math.max(1, ...projectionData.flatMap((p: any) => [p.entradas, p.saidas]));
-
-  // Cartões
-  const futureInstallments = cardsOverview.reduce((s, c) => s + (c.future || 0), 0);
+  const toReceive = agenda.filter(a => a.receive).reduce((s, a) => s + a.amount, 0);
 
   const balanceForecast = stats.predictedBalance;
-  const headlineValue = brl(Math.abs(balanceForecast), 0);
   const when = isThisMonth ? 'este mês' : `em ${format(currentDate, 'MMMM', { locale: ptBR })}`;
+
+  const tooltipStyle = {
+    contentStyle: { backgroundColor: '#16171C', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 12, fontSize: 12 },
+    itemStyle: { color: '#F4F5EF' },
+    labelStyle: { color: '#A3A8B0', marginBottom: 4 },
+    formatter: (value: any) => brl(Number(value)),
+  };
+
+  const ProjectionTick = ({ x, y, payload }: any) => {
+    const p = projectionData.find((d: any) => d.name === payload.value);
+    const left = p ? p.entradas - p.saidas : 0;
+    return (
+      <g transform={`translate(${x},${y})`}>
+        <text dy={14} textAnchor="middle" fill={p?.current ? '#F4F5EF' : '#A3A8B0'} fontSize={11} fontFamily="var(--font-geist-mono)">
+          {payload.value}{p?.current ? ' · ATUAL' : ''}
+        </text>
+        <text dy={30} textAnchor="middle" fill={left >= 0 ? '#D7FF3C' : '#FF5C5C'} fontSize={12} fontWeight={600}>
+          {compactBRL(left)}
+        </text>
+      </g>
+    );
+  };
 
   return (
     <SidebarLayout>
-      <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-5">
         {/* Cabeçalho */}
         <header className="flex flex-wrap items-end justify-between gap-5">
           <div className="flex flex-col gap-3 min-w-0">
@@ -932,7 +977,9 @@ export default function DashboardPage() {
             </span>
             <h1 className="font-display font-semibold text-[34px] sm:text-[44px] leading-[1.04]">
               {balanceForecast >= 0 ? 'Sobram ' : 'Faltam '}
-              <span className={balanceForecast >= 0 ? 'text-accent font-extrabold' : 'text-danger font-extrabold'}>{headlineValue}</span>
+              <span className={balanceForecast >= 0 ? 'text-accent font-extrabold' : 'text-danger font-extrabold'}>
+                {brl(Math.abs(balanceForecast), 0)}
+              </span>
               {` ${when}.`}
             </h1>
             <p className="text-text-secondary text-[15px]">
@@ -941,7 +988,7 @@ export default function DashboardPage() {
                 : 'Nenhuma entrada prevista para o mês.'}
               {overBudget.length > 0 && (
                 <span className="text-danger">
-                  {' '}{overBudget.map(c => c.name).join(', ')} {overBudget.length > 1 ? 'passaram' : 'passou'} do orçamento.
+                  {' '}{overBudget.map((b: any) => b.name).join(', ')} {overBudget.length > 1 ? 'passaram' : 'passou'} do orçamento.
                 </span>
               )}
             </p>
@@ -974,110 +1021,119 @@ export default function DashboardPage() {
         </header>
 
         {/* Números do mês */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          <div className="bg-accent text-on-accent rounded-[18px] p-[22px] flex flex-col gap-3.5">
+        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5 gap-4">
+          <div className="bg-accent text-on-accent rounded-[18px] p-[22px] flex flex-col gap-3">
             <span className="font-mono text-xs">SALDO DO MÊS</span>
-            <span className="font-display font-extrabold text-[34px] leading-none tracking-tight">{brl(stats.balance)}</span>
+            <span className="font-display font-extrabold text-[32px] leading-none tracking-tight">{brl(stats.balance)}</span>
             <div className="h-2 rounded-full bg-on-accent/15">
               <div className="h-full rounded-full bg-on-accent" style={{ width: `${Math.min(100, usedPct)}%` }} />
             </div>
-            <span className="text-[13px] font-medium">
-              {usedPct}% da renda comprometida · previsto {brl(balanceForecast, 0)}
-            </span>
+            <span className="text-[13px] font-medium">Previsto no fim do mês: {brl(balanceForecast)}</span>
           </div>
 
-          <div className="card !p-[22px] flex flex-col gap-3.5">
-            <span className="tag-mono">Entradas</span>
+          <div className="card !p-[22px] flex flex-col gap-3">
+            <span className="tag-mono flex items-center gap-2"><TrendingUp className="w-3.5 h-3.5 text-accent" />Entradas</span>
             <span className="font-display font-semibold text-[30px] leading-none tracking-tight">{brl(stats.totalIncome)}</span>
-            <span className="text-[13px] text-text-secondary">Previsto: <span className="text-accent">{brl(stats.predictedIncome)}</span></span>
+            <span className="text-[13px] text-text-secondary">Previsto: <span className="text-accent font-medium">{brl(stats.predictedIncome)}</span></span>
+            <span className="text-xs text-text-secondary">{brl(toReceive)} ainda a receber</span>
           </div>
 
-          <div className="card !p-[22px] flex flex-col gap-3.5">
-            <span className="tag-mono">Saídas</span>
+          <div className="card !p-[22px] flex flex-col gap-3">
+            <span className="tag-mono flex items-center gap-2"><TrendingDown className="w-3.5 h-3.5 text-danger" />Saídas</span>
             <span className="font-display font-semibold text-[30px] leading-none tracking-tight">{brl(stats.totalExpense)}</span>
-            <span className="text-[13px] text-text-secondary">Previsto: <span className="text-foreground">{brl(stats.predictedExpense)}</span></span>
+            <span className="text-[13px] text-text-secondary">Previsto: <span className="text-foreground font-medium">{brl(stats.predictedExpense)}</span></span>
+            <span className="text-xs text-text-secondary">{brl(toPay)} ainda a pagar</span>
           </div>
 
-          <div className="card !p-[22px] flex flex-col gap-3.5">
-            <span className="tag-mono flex items-center gap-2"><span className="w-2 h-2 rounded-[2px] bg-invest" />Investido</span>
+          <div className="card !p-[22px] flex flex-col gap-3">
+            <span className="tag-mono flex items-center gap-2"><CreditCard className="w-3.5 h-3.5" />Faturas de cartão</span>
+            <span className="font-display font-semibold text-[30px] leading-none tracking-tight">{brl(stats.cardSpending)}</span>
+            <span className="text-[13px] text-text-secondary">
+              {cardBillReminders.length > 0
+                ? <>{cardBillReminders.length} {cardBillReminders.length > 1 ? 'faturas' : 'fatura'} a pagar: <span className="text-foreground font-medium">{brl(cardsToPay)}</span></>
+                : 'Nenhuma fatura em aberto'}
+            </span>
+            <span className="text-xs text-text-secondary">{brl(totalDebt)} parcelado nos próximos meses</span>
+          </div>
+
+          <div className="card !p-[22px] flex flex-col gap-3 sm:col-span-2 lg:col-span-1">
+            <span className="tag-mono flex items-center gap-2"><span className="w-2 h-2 rounded-[2px] bg-invest" />Investido no mês</span>
             <span className="font-display font-semibold text-[30px] leading-none tracking-tight text-invest-text">{brl(stats.currentMonthInvested)}</span>
             <div className="h-1.5 rounded-full bg-white/[0.07]">
               <div className="h-full rounded-full bg-invest" style={{ width: `${Math.min(100, investPct)}%` }} />
             </div>
-            <span className="text-[13px] text-text-secondary">{investPct}% da renda · total {brl(stats.totalInvested, 0)}</span>
+            <span className="text-xs text-text-secondary">{investPct}% da renda · total investido {brl(stats.totalInvested, 0)}</span>
           </div>
         </section>
 
-        {/* Categorias + agenda */}
-        <section className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <div className="card lg:col-span-2 flex flex-col gap-[18px]">
-            <div className="flex flex-wrap justify-between items-baseline gap-3">
-              <h2 className="font-semibold text-[22px]">Gastos por categoria</h2>
-              <span className="tag-mono">Gasto / orçamento</span>
+        <section className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+          {/* Projeção */}
+          <div className="card xl:col-span-8 flex flex-col gap-4">
+            <div className="flex flex-wrap justify-between items-start gap-3">
+              <div>
+                <h2 className="font-semibold text-[22px]">Projeção dos próximos meses</h2>
+                <p className="text-xs text-text-secondary mt-1">Mês anterior realizado · mês atual com pendentes · seguintes com receitas e contas fixas</p>
+              </div>
+              <div className="flex gap-4 text-xs text-text-secondary">
+                <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-[3px] bg-accent" />Entradas</span>
+                <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-[3px] bg-muted" />Saídas</span>
+              </div>
             </div>
-            {categoryRows.length === 0 ? (
-              <p className="text-sm text-text-secondary py-6">Nenhum gasto registrado neste mês.</p>
-            ) : (
-              visibleCategories.map(c => {
-                const over = !!c.limit && c.value > c.limit;
-                const width = c.limit ? Math.min(100, (c.value / c.limit) * 100) : (c.value / maxCategory) * 100;
-                const color = over ? 'bg-danger' : c.limit ? 'bg-accent' : 'bg-muted';
-                return (
-                  <div key={c.name} className="flex flex-col gap-2">
-                    <div className="flex justify-between gap-3 text-sm">
-                      <span className="font-medium truncate">
-                        {c.name}
-                        {over && (
-                          <span className="ml-2 font-mono text-[11px] text-on-accent bg-danger rounded-full px-2 py-0.5">
-                            PASSOU {brl(c.value - (c.limit || 0), 0)}
-                          </span>
-                        )}
-                      </span>
-                      <span className="text-text-secondary whitespace-nowrap">
-                        <span className="text-foreground font-semibold">{brl(c.value, 0)}</span>
-                        {' / '}{c.limit ? brl(c.limit, 0) : 'sem orçamento'}
-                      </span>
-                    </div>
-                    <div className="h-2 rounded-full bg-white/[0.07] overflow-hidden">
-                      <div className={`h-full rounded-full ${color} transition-[width] duration-700`} style={{ width: `${width}%` }} />
-                    </div>
-                  </div>
-                );
-              })
-            )}
-            {categoryRows.length > 7 && (
-              <button
-                onClick={() => setShowAllCategories(v => !v)}
-                className="self-start text-[13px] font-medium text-accent hover:text-foreground cursor-pointer"
-              >
-                {showAllCategories ? 'Mostrar menos' : `Ver mais ${categoryRows.length - 7} ${categoryRows.length - 7 === 1 ? 'categoria' : 'categorias'}`}
-              </button>
-            )}
-            {activeBudgets.length === 0 && categoryRows.length > 0 && (
-              <p className="text-xs text-text-secondary">
-                Dica: defina limites em <Link href="/cadastros" className="text-accent hover:underline">Cadastros</Link> para comparar com o orçamento.
-              </p>
-            )}
+            <div className="h-[300px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={projectionData} margin={{ top: 10, right: 0, left: 0, bottom: 20 }} barGap={4}>
+                  <CartesianGrid vertical={false} stroke="rgba(255,255,255,0.06)" />
+                  <XAxis dataKey="name" axisLine={false} tickLine={false} tick={<ProjectionTick />} interval={0} />
+                  <YAxis
+                    axisLine={false} tickLine={false} width={56}
+                    tick={{ fill: '#A3A8B0', fontSize: 11 }}
+                    tickFormatter={(v) => (v >= 1000 ? `R$ ${Math.round(v / 1000)}k` : `R$ ${v}`)}
+                  />
+                  <Tooltip {...tooltipStyle} cursor={{ fill: 'rgba(255,255,255,0.03)' }} />
+                  <Bar dataKey="entradas" name="Entradas" radius={[4, 4, 0, 0]} maxBarSize={36}>
+                    {projectionData.map((p: any, i: number) => (
+                      <Cell key={`in-${i}`} fill="#D7FF3C" fillOpacity={p.current ? 1 : 0.45} />
+                    ))}
+                  </Bar>
+                  <Bar dataKey="saidas" name="Saídas" radius={[4, 4, 0, 0]} maxBarSize={36}>
+                    {projectionData.map((p: any, i: number) => (
+                      <Cell key={`out-${i}`} fill={p.current ? '#A3A8B0' : '#5D6168'} />
+                    ))}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
           </div>
 
-          <div className="card flex flex-col gap-3">
+          {/* A pagar e receber */}
+          <div className="card xl:col-span-4 xl:row-span-2 flex flex-col gap-3 xl:self-stretch">
             <div className="flex justify-between items-baseline gap-3">
               <h2 className="font-semibold text-[22px]">A pagar e receber</h2>
-              {toPay > 0 && <span className="text-xs text-text-secondary whitespace-nowrap">{brl(toPay, 0)} a pagar</span>}
+              <span className="text-xs text-text-secondary">{agenda.length} {agenda.length === 1 ? 'item' : 'itens'}</span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded-xl bg-white/[0.04] px-3 py-2">
+                <div className="tag-mono !text-[10px]">A pagar</div>
+                <div className="text-sm font-semibold">− {brl(toPay)}</div>
+              </div>
+              <div className="rounded-xl bg-white/[0.04] px-3 py-2">
+                <div className="tag-mono !text-[10px]">A receber</div>
+                <div className="text-sm font-semibold text-accent">+ {brl(toReceive)}</div>
+              </div>
             </div>
             {agenda.length === 0 ? (
               <p className="text-sm text-text-secondary py-6">Tudo em dia neste mês.</p>
             ) : (
-              <div className="flex flex-col max-h-[460px] overflow-y-auto -mr-2 pr-2">
+              <div className="flex flex-col flex-1 min-h-0 max-h-[640px] xl:max-h-[760px] overflow-y-auto -mr-2 pr-2">
                 {agenda.map(item => {
                   const late = item.date < todayStr;
-                  const [, m, d] = item.date.split('-');
-                  const itemMonth = format(new Date(Number(item.date.slice(0, 4)), Number(m) - 1, 1), 'MMM', { locale: ptBR }).replace('.', '').toUpperCase();
+                  const [y, m, d] = item.date.split('-');
+                  const itemMonth = format(new Date(Number(y), Number(m) - 1, 1), 'MMM', { locale: ptBR }).replace('.', '').toUpperCase();
                   return (
                     <div key={`${item.kind}-${item.key}`} className="flex items-center gap-3 py-3 border-t border-white/[0.08]">
                       <div className="w-11 shrink-0 text-center">
                         <div className={`font-display font-extrabold text-xl leading-none ${late ? 'text-danger' : ''}`}>{d}</div>
-                        <div className="font-mono text-[10px] text-text-secondary">{itemMonth || monthShort}</div>
+                        <div className="font-mono text-[10px] text-text-secondary">{itemMonth}</div>
                       </div>
                       <div className="flex-1 min-w-0">
                         <div className="text-sm font-medium truncate">{item.name}</div>
@@ -1102,89 +1158,221 @@ export default function DashboardPage() {
               </div>
             )}
           </div>
-        </section>
 
-        {/* Projeção + cartões */}
-        <section className="grid grid-cols-1 lg:grid-cols-3 gap-4 lg:items-start">
-          <div className="card lg:col-span-2 flex flex-col gap-[18px]">
+          {/* Gastos por categoria */}
+          <div className="card xl:col-span-8 flex flex-col gap-5">
             <div className="flex flex-wrap justify-between items-baseline gap-3">
-              <h2 className="font-semibold text-[22px]">Próximos meses</h2>
-              <div className="flex gap-4 text-xs text-text-secondary">
-                <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-[3px] bg-accent" />Entradas</span>
-                <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-[3px] bg-muted" />Saídas</span>
-              </div>
+              <h2 className="font-semibold text-[22px]">Gastos por categoria</h2>
+              <span className="tag-mono">Inclui faturas do ciclo e contas previstas</span>
             </div>
-            <div className="flex items-end gap-2 sm:gap-3 h-[180px] border-b border-white/[0.10]">
-              {projectionData.map((p: any) => (
-                <div
-                  key={p.name}
-                  className={`flex-1 h-full flex justify-center items-end gap-1 ${p.current ? '' : 'opacity-60'}`}
-                  title={`${p.name}: entradas ${brl(p.entradas, 0)} · saídas ${brl(p.saidas, 0)}`}
-                >
-                  <div className="w-3 sm:w-[22px] rounded-t-md bg-accent" style={{ height: `${(p.entradas / maxProjection) * 170}px` }} />
-                  <div className="w-3 sm:w-[22px] rounded-t-md bg-muted" style={{ height: `${(p.saidas / maxProjection) * 170}px` }} />
-                </div>
-              ))}
-            </div>
-            <div className="flex gap-2 sm:gap-3 -mt-2">
-              {projectionData.map((p: any) => {
-                const left = p.entradas - p.saidas;
-                return (
-                  <div key={p.name} className="flex-1 text-center">
-                    <div className={`font-mono text-[11px] ${p.current ? 'text-foreground' : 'text-text-secondary'}`}>
-                      {p.name}{p.current ? ' ·' : ''}
-                    </div>
-                    <div className={`text-xs font-semibold ${left >= 0 ? 'text-accent' : 'text-danger'}`}>{compactBRL(left)}</div>
+            {categoryData.length === 0 ? (
+              <p className="text-sm text-text-secondary py-6">Nenhum gasto registrado neste mês.</p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-[240px_minmax(0,1fr)] gap-8 items-center">
+                <div className="h-[240px] relative">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie data={donutCategories} innerRadius={78} outerRadius={110} paddingAngle={2} dataKey="value" stroke="#16171C" strokeWidth={2}>
+                        {donutCategories.map((c: any) => <Cell key={c.name} fill={c.color} />)}
+                      </Pie>
+                      <Tooltip {...tooltipStyle} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                    <span className="tag-mono !text-[10px]">Total</span>
+                    <span className="font-display font-semibold text-xl">{brl(categoryTotal, 0)}</span>
                   </div>
-                );
-              })}
-            </div>
-            <p className="text-xs text-text-secondary">
-              Mês anterior é o realizado; os meses seguintes usam só receitas e contas fixas cadastradas.
-            </p>
+                </div>
+                <div className="flex flex-col gap-3.5">
+                  {listCategories.map((c: any) => {
+                    const budget: any = budgetByName.get(c.name);
+                    const pctOfTotal = categoryTotal > 0 ? (c.value / categoryTotal) * 100 : 0;
+                    const over = budget && budget.limit > 0 && c.value > budget.limit;
+                    return (
+                      <div key={c.name} className="flex flex-col gap-1.5">
+                        <div className="flex justify-between gap-3 text-sm">
+                          <span className="flex items-center gap-2 min-w-0">
+                            <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: c.color }} />
+                            <span className="font-medium truncate">{c.name}</span>
+                            {over && <span className="font-mono text-[10px] text-on-accent bg-danger rounded-full px-2 py-0.5 shrink-0">PASSOU</span>}
+                          </span>
+                          <span className="text-text-secondary whitespace-nowrap">
+                            <span className="text-foreground font-semibold">{brl(c.value, 0)}</span>
+                            {budget ? ` / ${brl(budget.limit, 0)}` : ` · ${pctOfTotal.toFixed(0)}%`}
+                          </span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-[width] duration-700"
+                            style={{
+                              width: `${budget && budget.limit > 0 ? Math.min(100, (c.value / budget.limit) * 100) : pctOfTotal}%`,
+                              backgroundColor: over ? '#FF5C5C' : c.color
+                            }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {restCategories.length > 0 && (
+                    <button
+                      onClick={() => setShowAllCategories(v => !v)}
+                      className="self-start text-[13px] font-medium text-accent hover:text-foreground cursor-pointer"
+                    >
+                      {showAllCategories ? 'Agrupar as menores em "Outras"' : `Abrir "Outras" (${restCategories.length})`}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
-          <div className="card flex flex-col gap-4">
+          {/* Gastos por cartão */}
+          <div className="card xl:col-span-4 xl:self-stretch flex flex-col gap-4">
+            <div className="flex justify-between items-baseline gap-3">
+              <h2 className="font-semibold text-[22px]">Gastos por cartão</h2>
+              <span className="font-display font-semibold text-lg">{brl(stats.cardSpending)}</span>
+            </div>
+            <p className="text-xs text-text-secondary -mt-2">Distribuição da fatura atual</p>
+            {cardBreakdown.length === 0 ? (
+              <p className="text-sm text-text-secondary py-6">Nenhum gasto no cartão neste ciclo.</p>
+            ) : (
+              <div className="grid grid-cols-[150px_minmax(0,1fr)] gap-5 items-center">
+                <div className="h-[150px]">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie data={cardBreakdown} innerRadius={48} outerRadius={70} paddingAngle={2} dataKey="value" stroke="#16171C" strokeWidth={2}>
+                        {cardBreakdown.map((c: any) => <Cell key={c.name} fill={cardColor(c.name)} />)}
+                      </Pie>
+                      <Tooltip {...tooltipStyle} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+                <div className="flex flex-col gap-3">
+                  {cardBreakdown.map((c: any) => (
+                    <div key={c.name} className="flex justify-between gap-2 text-sm">
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: cardColor(c.name) }} />
+                        <span className="truncate">{c.name}</span>
+                      </span>
+                      <span className="font-semibold whitespace-nowrap">{brl(c.value)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Dívida parcelada */}
+          <div className="card xl:col-span-4 xl:self-stretch flex flex-col gap-4">
+            <div>
+              <h2 className="font-semibold text-[22px]">Dívida parcelada</h2>
+              <p className="text-xs text-text-secondary mt-1">Compromisso futuro nos cartões, depois da fatura atual</p>
+            </div>
+            {totalDebt === 0 ? (
+              <p className="text-sm text-text-secondary py-6">Nenhuma parcela futura.</p>
+            ) : (
+              <>
+                {cardDebtData.filter((c: any) => c.value > 0).map((c: any) => (
+                  <div key={c.name} className="flex flex-col gap-1.5">
+                    <div className="flex justify-between gap-2 text-sm">
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: cardColor(c.name) }} />
+                        <span className="truncate">{c.name}</span>
+                      </span>
+                      <span className="font-semibold whitespace-nowrap">{brl(c.value)}</span>
+                    </div>
+                    <div className="h-2 rounded-full bg-white/[0.07] overflow-hidden">
+                      <div className="h-full rounded-full" style={{ width: `${(c.value / maxDebt) * 100}%`, backgroundColor: cardColor(c.name) }} />
+                    </div>
+                  </div>
+                ))}
+                <div className="flex justify-between items-baseline pt-3 border-t border-white/[0.08]">
+                  <span className="text-sm text-text-secondary">Total parcelado</span>
+                  <span className="font-display font-semibold text-xl text-danger">{brl(totalDebt)}</span>
+                </div>
+              </>
+            )}
+          </div>
+
+          {/* Orçamentos */}
+          <div className="card xl:col-span-4 xl:self-stretch flex flex-col gap-4">
+            <div className="flex flex-wrap justify-between items-baseline gap-3">
+              <div>
+                <h2 className="font-semibold text-[22px]">Orçamentos por categoria</h2>
+                <p className="text-xs text-text-secondary mt-1">Acompanhamento dos limites mensais definidos</p>
+              </div>
+              <Link href="/cadastros" className="text-[13px] font-medium text-accent hover:text-foreground">Definir limites</Link>
+            </div>
+            {activeBudgets.length === 0 ? (
+              <p className="text-sm text-text-secondary py-4">
+                Nenhum limite configurado ainda. Defina limites por categoria em <Link href="/cadastros" className="text-accent hover:underline">Cadastros</Link> para ver aqui quanto já foi usado de cada um.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-1 gap-3 xl:max-h-[420px] xl:overflow-y-auto">
+                {activeBudgets.map((b: any) => {
+                  const pct = b.limit > 0 ? (b.spent / b.limit) * 100 : 0;
+                  const tone = pct > 100 ? 'bg-danger' : pct >= 80 ? 'bg-foreground' : 'bg-accent';
+                  return (
+                    <div key={b.id} className="border border-white/[0.10] rounded-[14px] p-4 flex flex-col gap-2.5">
+                      <div className="flex justify-between items-center text-sm">
+                        <span className="font-semibold truncate">{b.name}</span>
+                        <span className={`font-semibold ${pct > 100 ? 'text-danger' : ''}`}>{pct.toFixed(0)}%</span>
+                      </div>
+                      <div className="h-2 rounded-full bg-white/[0.07] overflow-hidden">
+                        <div className={`h-full rounded-full ${tone}`} style={{ width: `${Math.min(100, pct)}%` }} />
+                      </div>
+                      <div className="flex justify-between text-xs text-text-secondary">
+                        <span>{brl(b.spent)}</span>
+                        <span>Limite {brl(b.limit)}</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          {/* Cartões */}
+          <div className="card xl:col-span-12 flex flex-col gap-3">
             <h2 className="font-semibold text-[22px]">Cartões</h2>
             {cardsOverview.length === 0 ? (
               <p className="text-sm text-text-secondary py-6">
                 Nenhum cartão cadastrado. <Link href="/cadastros" className="text-accent hover:underline">Cadastrar</Link>
               </p>
             ) : (
-              cardsOverview.map(c => {
-                const used = c.limit > 0 ? Math.min(100, Math.round(((c.bill + c.future) / c.limit) * 100)) : null;
-                const status = c.isPaid ? 'Paga' : c.bill > 0 ? 'A pagar' : 'Sem gastos';
-                return (
-                  <div key={c.id} className="border border-white/[0.10] rounded-[14px] p-4 flex flex-col gap-2.5">
-                    <div className="flex justify-between gap-2 text-sm">
-                      <span className="font-semibold truncate">{c.name}</span>
-                      <span className="font-mono text-[11px] text-text-secondary whitespace-nowrap">
-                        FECHA {String(c.closingDay).padStart(2, '0')} · VENCE {String(c.dueDay).padStart(2, '0')}
-                      </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                {cardsOverview.map(c => {
+                  const used = c.limit > 0 ? Math.min(100, Math.round(((c.bill + c.future) / c.limit) * 100)) : null;
+                  const status = c.isPaid ? 'Paga' : c.bill > 0 ? 'A pagar' : 'Sem gastos';
+                  return (
+                    <div key={c.id} className="border border-white/[0.10] rounded-[14px] p-3.5 flex flex-col gap-2">
+                      <div className="flex justify-between gap-2 text-sm">
+                        <span className="flex items-center gap-2 min-w-0">
+                          <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: cardColor(c.name) }} />
+                          <span className="font-semibold truncate">{c.name}</span>
+                        </span>
+                        <span className="font-mono text-[11px] text-text-secondary whitespace-nowrap">
+                          FECHA {String(c.closingDay).padStart(2, '0')} · VENCE {String(c.dueDay).padStart(2, '0')}
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-baseline gap-2">
+                        <span className="font-display font-semibold text-xl tracking-tight">{brl(c.bill)}</span>
+                        <span className={`text-xs ${c.isPaid ? 'text-accent' : 'text-text-secondary'}`}>{status}</span>
+                      </div>
+                      {used !== null && (
+                        <>
+                          <div className="h-1.5 rounded-full bg-white/[0.07]">
+                            <div className={`h-full rounded-full ${used >= 90 ? 'bg-danger' : 'bg-accent'}`} style={{ width: `${used}%` }} />
+                          </div>
+                          <span className="text-xs text-text-secondary">{used}% de {brl(c.limit, 0)} do limite</span>
+                        </>
+                      )}
                     </div>
-                    <div className="flex justify-between items-baseline gap-2">
-                      <span className="font-display font-semibold text-2xl tracking-tight">{brl(c.bill)}</span>
-                      <span className={`text-xs ${c.isPaid ? 'text-accent' : 'text-text-secondary'}`}>{status}</span>
-                    </div>
-                    {used !== null && (
-                      <>
-                        <div className="h-1.5 rounded-full bg-white/[0.07]">
-                          <div className={`h-full rounded-full ${used >= 90 ? 'bg-danger' : 'bg-accent'}`} style={{ width: `${used}%` }} />
-                        </div>
-                        <span className="text-xs text-text-secondary">{used}% de {brl(c.limit, 0)} usados</span>
-                      </>
-                    )}
-                  </div>
-                );
-              })
-            )}
-            {futureInstallments > 0 && (
-              <div className="flex justify-between gap-3 text-[13px] pt-1">
-                <span className="text-text-secondary">Parcelas futuras</span>
-                <span className="font-semibold">{brl(futureInstallments)}</span>
+                  );
+                })}
               </div>
             )}
           </div>
+
         </section>
       </div>
     </SidebarLayout>
