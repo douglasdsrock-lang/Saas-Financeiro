@@ -2,14 +2,19 @@
 
 import React, { useEffect, useState } from 'react';
 import { supabase } from '@/lib/supabase';
-import { handleSupabaseError, formatDate } from '@/lib/utils';
+import { handleSupabaseError, formatDate, cn } from '@/lib/utils';
+import { useChartColors } from '@/components/theme-provider';
 import { Card, StatCard } from '@/components/ui/card';
 import Modal from '@/components/ui/modal';
 import { Plus, Edit2, Trash2, TrendingUp, Wallet, PieChart, AlertCircle, RefreshCcw, ArrowUpRight, ArrowDownRight, Search, List } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { format } from 'date-fns';
 import SidebarLayout from '@/components/sidebar-layout';
-import { ResponsiveContainer, PieChart as RePieChart, Pie, Cell, Tooltip } from 'recharts';
+import { ResponsiveContainer, PieChart as RePieChart, Pie, Cell, Tooltip, AreaChart, Area, XAxis, YAxis, CartesianGrid } from 'recharts';
+
+// Mesma paleta categórica do dashboard (validada no fundo escuro)
+const CAT_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef'];
+const CAT_OTHER = '#5D6168';
 
 export default function InvestimentosPage() {
   const [data, setData] = useState<any[]>([]);
@@ -30,6 +35,7 @@ export default function InvestimentosPage() {
   const [people, setPeople] = useState<any[]>([]);
 
   const { register, handleSubmit, reset, setValue } = useForm();
+  const cc = useChartColors();
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [selectedHistoryAsset, setSelectedHistoryAsset] = useState<any | null>(null);
 
@@ -271,262 +277,441 @@ export default function InvestimentosPage() {
 
   const uniqueAssets = groupedAssets;
 
-  const chartData = React.useMemo(() => {
-    const map: Record<string, number> = {};
-    data.forEach(item => {
-      const name = item.categories?.name || 'Outros';
-      map[name] = (map[name] || 0) + Number(item.amount);
-    });
-    return Object.entries(map).map(([name, value]) => ({ name, value }));
+  const brl = (n: number, decimals = 2) =>
+    `R$ ${Number(n || 0).toLocaleString('pt-BR', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
+
+  // ---------- Dados derivados ----------
+  const signed = (i: any) => (i.type === 'resgate' ? -Number(i.amount) : Number(i.amount));
+  const listTotal = data.reduce((s, i) => s + signed(i), 0);
+  const yieldPct = totalInvested > 0 ? (totalYield / totalInvested) * 100 : 0;
+
+  const nowKey = format(new Date(), 'yyyy-MM');
+  const thisMonth = data.filter(i => String(i.date).slice(0, 7) === nowKey);
+  const monthNet = thisMonth.reduce((s, i) => s + (i.type === 'aporte' ? Number(i.amount) : i.type === 'resgate' ? -Number(i.amount) : 0), 0);
+  const monthYield = thisMonth.filter(i => i.type === 'rendimento').reduce((s, i) => s + Number(i.amount), 0);
+
+  // Evolução acumulada mês a mês (aportado líquido + rendimentos)
+  const evolution = React.useMemo(() => {
+    if (!data.length) return [] as any[];
+    const sorted = [...data].sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    const first = String(sorted[0].date).slice(0, 7);
+    const [fy, fm] = first.split('-').map(Number);
+    const now = new Date();
+    const out: any[] = [];
+    let aportado = 0, rendimentos = 0, idx = 0;
+    for (let y = fy, m = fm; y < now.getFullYear() || (y === now.getFullYear() && m <= now.getMonth() + 1); m === 12 ? (y++, m = 1) : m++) {
+      const key = `${y}-${String(m).padStart(2, '0')}`;
+      while (idx < sorted.length && String(sorted[idx].date).slice(0, 7) <= key) {
+        const it = sorted[idx];
+        if (it.type === 'rendimento') rendimentos += Number(it.amount);
+        else if (it.type === 'resgate') aportado -= Number(it.amount);
+        else aportado += Number(it.amount);
+        idx++;
+      }
+      const d = new Date(y, m - 1, 1);
+      out.push({
+        name: d.toLocaleString('pt-BR', { month: 'short', year: '2-digit' }).replace('.', '').replace(' de ', ' ').toUpperCase(),
+        aportado: Math.round(aportado * 100) / 100,
+        rendimentos: Math.round(rendimentos * 100) / 100,
+      });
+    }
+    return out.slice(-24);
   }, [data]);
 
-  const COLORS = ['#22c55e', '#3b82f6', '#a855f7', '#f59e0b', '#ef4444', '#06b6d4'];
+  // Alocação por tipo: saldo real (aportes − resgates + rendimentos), só o que está positivo
+  const allocation = React.useMemo(() => {
+    const map: Record<string, number> = {};
+    data.forEach(i => {
+      const name = i.categories?.name || 'Outros';
+      map[name] = (map[name] || 0) + signed(i);
+    });
+    return Object.entries(map)
+      .map(([name, value]) => ({ name, value }))
+      .filter(c => c.value > 0.005)
+      .sort((a, b) => b.value - a.value);
+  }, [data]);
+  const allocationTotal = allocation.reduce((s, c) => s + c.value, 0);
+
+  const catColor = (name?: string) => {
+    const idx = categories.findIndex(c => c.name === name);
+    return idx >= 0 && idx < CAT_COLORS.length ? CAT_COLORS[idx] : CAT_OTHER;
+  };
+
+  const recent = data.slice(0, 8);
+  const maxAssetBalance = Math.max(1, ...groupedAssets.map(a => a.saldoTotal));
+
+  const tooltipStyle = {
+    contentStyle: { backgroundColor: cc.tooltipBg, border: `1px solid ${cc.tooltipBorder}`, borderRadius: 12, fontSize: 12 },
+    itemStyle: { color: cc.text },
+    labelStyle: { color: cc.textSecondary, marginBottom: 4 },
+    formatter: (value: any) => brl(Number(value)),
+  };
+
+  const fieldClass = 'h-10 bg-white/[0.04] border border-white/[0.10] rounded-full px-4 text-sm text-foreground focus:outline-none focus:border-invest/60 focus:ring-2 focus:ring-invest/20 transition-all cursor-pointer';
+  const optionClass = 'bg-[#0c0c10] text-white';
+
+  const TypePill = ({ type }: { type?: string }) => {
+    const t = type === 'rendimento' ? 'rendimento' : type === 'resgate' ? 'resgate' : 'aporte';
+    const map = {
+      aporte: { label: 'Aporte', cls: 'bg-invest/[0.14] text-invest-text', dot: 'bg-invest' },
+      rendimento: { label: 'Rendimento', cls: 'bg-[#00a888]/[0.14] text-[#00a888]', dot: 'bg-[#00a888]' },
+      resgate: { label: 'Resgate', cls: 'bg-amber-500/[0.12] text-amber-500', dot: 'bg-amber-500' },
+    }[t];
+    return (
+      <span className={cn('inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap', map.cls)}>
+        <span className={cn('w-1.5 h-1.5 rounded-full', map.dot)} />
+        {map.label}
+      </span>
+    );
+  };
+
+  const openNewFor = (asset?: any) => {
+    setEditingItem(null);
+    reset();
+    setValue('type', 'aporte');
+    setValue('date', format(new Date(), 'yyyy-MM-dd'));
+    if (asset) {
+      setValue('asset_name', asset.asset_name);
+      setValue('category_id', asset.category_id);
+      setValue('bank_id', asset.bank_id);
+    }
+    setIsModalOpen(true);
+  };
+
+  const openUpdateFor = (asset?: any) => {
+    reset();
+    setValue('date', format(new Date(), 'yyyy-MM-dd'));
+    if (asset) {
+      setValue('asset_name', asset.asset_name);
+      setValue('category_id', asset.category_id);
+      setValue('bank_id', asset.bank_id);
+    }
+    setIsUpdateBalanceModalOpen(true);
+  };
 
   return (
     <SidebarLayout>
-      <div className="space-y-8">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <h1 className="text-3xl font-bold">Investimentos</h1>
-            <p className="text-text-secondary">Acompanhamento de aportes e patrimônio</p>
+      <div className="flex flex-col gap-4">
+        {/* Cabeçalho */}
+        <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-4">
+          <div className="flex flex-col gap-2 min-w-0">
+            <span className="self-start inline-flex items-center gap-2 font-mono text-xs uppercase text-text-secondary border border-white/[0.16] rounded-full px-3 py-1">
+              <span className="w-[7px] h-[7px] bg-invest rounded-[2px]" />
+              Investimentos
+            </span>
+            <h1 className="font-display font-semibold text-[30px] sm:text-[40px] leading-[1.04]">
+              {groupedAssets.length === 0 && !loading ? 'Nenhum investimento ainda.' : (
+                <>
+                  <span className="text-invest-text font-extrabold">{brl(grossBalance, 0)}</span>
+                  {' em patrimônio.'}
+                </>
+              )}
+            </h1>
+            <p className="text-text-secondary text-sm">Acompanhamento de aportes e patrimônio</p>
           </div>
-          <div className="flex gap-3">
-            <button 
-              onClick={() => { setIsUpdateBalanceModalOpen(true); reset(); setValue('date', format(new Date(), 'yyyy-MM-dd')); }}
-              className="btn-secondary flex items-center gap-2"
+          <div className="flex flex-wrap gap-2.5">
+            <button
+              onClick={() => openUpdateFor()}
+              className="btn-secondary !py-0 h-11 inline-flex items-center gap-1.5 text-sm"
             >
-              <RefreshCcw className="w-4 h-4" /> Atualizar Saldo
+              <RefreshCcw className="w-4 h-4" /> Atualizar saldo
             </button>
-            <button 
-              onClick={() => { setEditingItem(null); reset(); setValue('type', 'aporte'); setValue('date', format(new Date(), 'yyyy-MM-dd')); setIsModalOpen(true); }}
-              className="btn-primary flex items-center gap-2"
+            <button
+              onClick={() => openNewFor()}
+              className="btn-primary !py-0 h-11 inline-flex items-center gap-1.5 text-sm"
             >
-              <Plus className="w-4 h-4" /> Novo Lançamento
+              <Plus className="w-4 h-4" /> Novo lançamento
             </button>
           </div>
-        </div>
+        </header>
 
         {error && (
-          <div className="bg-red-500/10 border border-red-500/20 p-4 rounded-xl flex items-center gap-3 text-red-500">
+          <div className="bg-danger/10 border border-danger/20 p-4 rounded-[18px] flex items-center gap-3 text-danger">
             <AlertCircle className="w-5 h-5" />
             <div className="flex-1 text-sm">
               <p className="font-bold">Erro ao carregar dados</p>
               <p>{error}</p>
             </div>
-            <button onClick={() => fetchData()} className="p-2 hover:bg-red-500/10 rounded-lg transition-colors">
+            <button onClick={() => fetchData()} className="p-2 hover:bg-danger/10 rounded-full transition-colors cursor-pointer">
               <RefreshCcw className="w-4 h-4" />
             </button>
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          <StatCard 
-            title="Saldo Bruto" 
-            value={`R$ ${grossBalance.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`}
-            icon={Wallet}
-            color="blue"
-          />
-          <StatCard 
-            title="Total Investido" 
-            value={`R$ ${totalInvested.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`}
-            icon={ArrowUpRight}
-            color="accent"
-          />
-          <StatCard 
-            title="Rendimentos" 
-            value={`R$ ${totalYield.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`}
-            icon={TrendingUp}
-            color="green"
-          />
+        {/* Números */}
+        <section className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+          <div className="card !p-5 flex flex-col gap-2">
+            <span className="tag-mono flex items-center gap-2"><Wallet className="w-3.5 h-3.5 text-invest-text" />Saldo bruto</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{brl(grossBalance)}</span>
+            <span className="text-xs text-text-secondary">{groupedAssets.length} {groupedAssets.length === 1 ? 'ativo' : 'ativos'}</span>
+          </div>
+          <div className="card !p-5 flex flex-col gap-2">
+            <span className="tag-mono flex items-center gap-2"><ArrowUpRight className="w-3.5 h-3.5 text-invest-text" />Total investido</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{brl(totalInvested)}</span>
+            <span className="text-xs text-text-secondary">Aportes − resgates</span>
+          </div>
+          <div className="card !p-5 flex flex-col gap-2">
+            <span className="tag-mono flex items-center gap-2"><TrendingUp className="w-3.5 h-3.5 text-[#00a888]" />Rendimentos</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{brl(totalYield)}</span>
+            <span className="text-xs text-text-secondary">
+              <span className={cn('font-semibold', yieldPct >= 0 ? 'text-[#00a888]' : 'text-danger')}>{yieldPct >= 0 ? '+' : ''}{yieldPct.toFixed(1).replace('.', ',')}%</span> sobre o investido
+            </span>
+          </div>
+          <div className="card !p-5 flex flex-col gap-2">
+            <span className="tag-mono">Este mês</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{monthNet >= 0 ? '+ ' : '− '}{brl(Math.abs(monthNet))}</span>
+            <span className="text-xs text-text-secondary">aportado · rendeu {brl(monthYield)}</span>
+          </div>
+        </section>
+
+        {/* Evolução + alocação */}
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
+          <div className="card !p-5 xl:col-span-8 flex flex-col gap-4 min-w-0">
+            <div className="flex flex-wrap justify-between items-baseline gap-3">
+              <div>
+                <h3 className="font-semibold text-lg">Evolução do patrimônio</h3>
+                <p className="text-xs text-text-secondary mt-0.5">Acumulado mês a mês, da lista filtrada</p>
+              </div>
+              <div className="flex items-center gap-4 text-xs text-text-secondary">
+                <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-[3px] bg-invest" />Aportado</span>
+                <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-[3px]" style={{ backgroundColor: '#00a888' }} />Rendimentos</span>
+              </div>
+            </div>
+            <div className="h-[260px] w-full">
+              {evolution.length > 1 ? (
+                <ResponsiveContainer width="100%" height="100%">
+                  <AreaChart data={evolution} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                    <CartesianGrid vertical={false} stroke={cc.grid} />
+                    <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: cc.textSecondary, fontSize: 10 }} interval="preserveStartEnd" minTickGap={16} />
+                    <YAxis
+                      axisLine={false} tickLine={false} width={70}
+                      tick={{ fill: cc.textSecondary, fontSize: 11 }}
+                      tickFormatter={(v) => (Math.abs(v) >= 1000 ? `R$ ${Math.round(v / 1000)}k` : `R$ ${Math.round(v)}`)}
+                    />
+                    <Tooltip {...tooltipStyle} cursor={{ stroke: cc.refLine }} />
+                    <Area type="stepAfter" dataKey="aportado" name="Aportado" stackId="p" stroke={cc.invest} strokeWidth={2} fill={cc.invest} fillOpacity={0.22} />
+                    <Area type="stepAfter" dataKey="rendimentos" name="Rendimentos" stackId="p" stroke="#00a888" strokeWidth={2} fill="#00a888" fillOpacity={0.3} />
+                  </AreaChart>
+                </ResponsiveContainer>
+              ) : (
+                <div className="h-full flex items-center justify-center text-text-secondary text-sm">Lance pelo menos dois meses para ver a evolução.</div>
+              )}
+            </div>
+          </div>
+
+          <div className="card !p-5 xl:col-span-4 flex flex-col gap-4">
+            <div>
+              <h3 className="font-semibold text-lg">Alocação de ativos</h3>
+              <p className="text-xs text-text-secondary mt-0.5">Saldo por tipo de investimento</p>
+            </div>
+            {allocation.length > 0 ? (
+              <div className="flex flex-col sm:flex-row xl:flex-col 2xl:flex-row items-center gap-5">
+                <div className="relative w-[180px] h-[180px] shrink-0">
+                  <RePieChart width={180} height={180}>
+                      <Pie data={allocation} innerRadius={62} outerRadius={86} paddingAngle={2} dataKey="value" stroke={cc.surface} strokeWidth={2}>
+                        {allocation.map((entry) => (
+                          <Cell key={entry.name} fill={catColor(entry.name)} />
+                        ))}
+                      </Pie>
+                      <Tooltip {...tooltipStyle} />
+                  </RePieChart>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                    <span className="text-[11px] text-text-secondary">Total</span>
+                    <span className="font-display font-semibold text-lg leading-tight">{brl(allocationTotal, 0)}</span>
+                  </div>
+                </div>
+                <div className="flex flex-col gap-2.5 w-full min-w-0">
+                  {allocation.map(cat => (
+                    <div key={cat.name} className="flex items-center justify-between gap-3 text-sm">
+                      <span className="flex items-center gap-2 min-w-0">
+                        <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: catColor(cat.name) }} />
+                        <span className="truncate">{cat.name}</span>
+                      </span>
+                      <span className="text-right whitespace-nowrap">
+                        <span className="font-semibold">{brl(cat.value, 0)}</span>
+                        <span className="text-xs text-text-secondary ml-2">{((cat.value / (allocationTotal || 1)) * 100).toFixed(1).replace('.', ',')}%</span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <div className="h-[180px] flex items-center justify-center text-text-secondary text-sm">Sem dados para exibir</div>
+            )}
+          </div>
         </div>
 
-        <div className="flex flex-wrap gap-4 items-center bg-panel p-4 border border-border rounded-2xl shadow-sm">
-          <div className="flex items-center gap-2">
-            <input 
-              type="date" 
+        {/* Filtros */}
+        <div className="card !p-3 flex flex-wrap gap-2.5 items-center">
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <input
+              type="date"
               value={filters.startDate}
-              onChange={(e) => setFilters({...filters, startDate: e.target.value})}
+              onChange={(e) => setFilters({ ...filters, startDate: e.target.value })}
               onClick={(e) => e.currentTarget.showPicker()}
-              className="bg-panel border border-border rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-accent/40 transition-all cursor-pointer"
-              title="Data Início"
+              className={cn(fieldClass, 'flex-1 min-w-0 sm:flex-none px-3')}
+              title="Data início"
             />
-            <span className="text-text-secondary text-sm font-semibold">até</span>
-            <input 
-              type="date" 
+            <span className="text-text-secondary text-sm">até</span>
+            <input
+              type="date"
               value={filters.endDate}
-              onChange={(e) => setFilters({...filters, endDate: e.target.value})}
+              onChange={(e) => setFilters({ ...filters, endDate: e.target.value })}
               onClick={(e) => e.currentTarget.showPicker()}
-              className="bg-panel border border-border rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-accent/40 transition-all cursor-pointer"
-              title="Data Fim"
+              className={cn(fieldClass, 'flex-1 min-w-0 sm:flex-none px-3')}
+              title="Data fim"
             />
           </div>
 
           <div className="flex-1 min-w-[200px] relative">
-            <input 
+            <Search className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 text-text-secondary pointer-events-none" />
+            <input
               type="text"
               placeholder="Pesquisar ativo/descrição..."
               value={filters.search}
-              onChange={(e) => setFilters({...filters, search: e.target.value})}
-              className="input-field !pl-10 h-10"
+              onChange={(e) => setFilters({ ...filters, search: e.target.value })}
+              className={cn(fieldClass, 'w-full pl-10 cursor-text placeholder:text-muted')}
             />
-            <div className="absolute left-3 top-1/2 -translate-y-1/2 text-text-secondary pointer-events-none">
-              <Search className="w-4 h-4" />
-            </div>
           </div>
 
-          <select 
+          <select
             value={filters.category}
-            onChange={(e) => setFilters({...filters, category: e.target.value})}
-            className="bg-panel border border-border rounded-lg px-3 py-2 text-sm focus:ring-accent text-white"
+            onChange={(e) => setFilters({ ...filters, category: e.target.value })}
+            className={cn(fieldClass, 'min-w-[160px]')}
           >
-            <option value="" className="bg-[#0c0c10] text-white">Todas Categorias</option>
-            {categories.map(c => <option key={c.id} value={c.id} className="bg-[#0c0c10] text-white">{c.name}</option>)}
+            <option value="" className={optionClass}>Todas as categorias</option>
+            {categories.map(c => <option key={c.id} value={c.id} className={optionClass}>{c.name}</option>)}
           </select>
 
-          <button 
+          <button
             onClick={() => setFilters({ startDate: '', endDate: '', search: '', category: '' })}
-            className="text-xs text-text-secondary hover:text-accent transition-colors"
+            className="h-10 px-3 text-sm text-text-secondary hover:text-foreground font-medium transition-colors cursor-pointer"
           >
-            Limpar Filtros
+            Limpar filtros
           </button>
 
-          <div className="w-full md:w-auto text-center md:ml-auto text-blue-500 font-bold px-4 bg-blue-500/10 py-2 rounded-xl">
-            Total na Lista: R$ {data.reduce((sum, item) => sum + (item.type === 'resgate' ? -Number(item.amount) : Number(item.amount)), 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-          </div>
+          <span className="w-full md:w-auto md:ml-auto h-10 px-4 inline-flex items-center justify-center rounded-full bg-invest/[0.12] text-invest-text text-sm font-semibold">
+            Total na lista: {brl(listTotal)}
+          </span>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          <Card className="lg:col-span-2">
-            <h3 className="text-xl font-bold mb-6">Meus Investimentos</h3>
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+          {/* Meus investimentos */}
+          <div className="xl:col-span-8 flex flex-col gap-4 min-w-0">
+            <div className="flex items-baseline justify-between gap-3">
+              <h3 className="font-semibold text-lg">Meus investimentos</h3>
+              <span className="text-xs text-text-secondary">{groupedAssets.length} {groupedAssets.length === 1 ? 'ativo' : 'ativos'}</span>
+            </div>
             {loading ? (
-              <div className="py-12 text-center text-text-secondary">Carregando...</div>
+              <div className="card py-16 flex flex-col items-center justify-center gap-3 text-text-secondary">
+                <RefreshCcw className="w-6 h-6 text-invest-text animate-spin" />
+                <p className="font-medium text-sm">Carregando investimentos...</p>
+              </div>
             ) : groupedAssets.length === 0 ? (
-              <div className="py-12 text-center text-text-secondary">Nenhum investimento registrado.</div>
+              <div className="card py-16 text-center text-text-secondary text-sm">Nenhum investimento registrado.</div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {groupedAssets.map((asset) => (
-                  <div key={asset.asset_name} className="p-5 bg-[#12121a]/80 border border-white/[0.04] rounded-2xl flex flex-col gap-4 relative overflow-hidden group hover:border-accent/30 transition-all shadow-sm">
-                    <div className="flex justify-between items-start gap-2">
-                      <div className="flex gap-3 items-center min-w-0">
-                         <div className="w-10 h-10 bg-accent/10 rounded-xl flex items-center justify-center text-accent shrink-0">
-                           <Wallet className="w-5 h-5" />
-                         </div>
-                         <div className="min-w-0">
-                           <h4 className="font-bold text-lg text-white truncate" title={asset.asset_name}>{asset.asset_name}</h4>
-                           <div className="flex gap-2 items-center text-xs text-text-secondary mt-0.5">
-                             <span className="bg-white/5 px-2 py-0.5 rounded-md truncate">{asset.category || 'Sem Categoria'}</span>
-                             {asset.bank && <span className="bg-white/5 px-2 py-0.5 rounded-md truncate">{asset.bank}</span>}
-                             {asset.person && <span className="bg-white/5 px-2 py-0.5 rounded-md truncate">{asset.person}</span>}
-                           </div>
-                         </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 2xl:grid-cols-3 gap-4">
+                {groupedAssets.map((asset) => {
+                  const assetPct = asset.totalAportes > 0 ? (asset.totalRendimentos / asset.totalAportes) * 100 : 0;
+                  return (
+                    <div key={asset.asset_name} className="card !p-5 flex flex-col gap-4 group hover:border-invest/40 transition-colors">
+                      <div className="flex justify-between items-start gap-2">
+                        <div className="min-w-0">
+                          <h4 className="font-semibold text-base truncate" title={asset.asset_name}>{asset.asset_name}</h4>
+                          <div className="flex flex-wrap gap-1.5 items-center text-[11px] text-text-secondary mt-1.5">
+                            <span className="inline-flex items-center gap-1.5 bg-white/[0.05] px-2 py-0.5 rounded-full">
+                              <span className="w-2 h-2 rounded-[3px]" style={{ backgroundColor: catColor(asset.category) }} />
+                              {asset.category || 'Sem categoria'}
+                            </span>
+                            {asset.bank && <span className="bg-white/[0.05] px-2 py-0.5 rounded-full truncate">{asset.bank}</span>}
+                            {asset.person && <span className="bg-white/[0.05] px-2 py-0.5 rounded-full truncate">{asset.person}</span>}
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => setSelectedHistoryAsset(asset)}
+                          className="text-xs font-medium text-text-secondary hover:text-foreground flex items-center gap-1 bg-white/[0.05] hover:bg-white/[0.10] px-3 h-8 rounded-full transition-colors shrink-0 cursor-pointer"
+                        >
+                          <List className="w-3.5 h-3.5" /> Histórico
+                        </button>
                       </div>
-                      <button 
-                        onClick={() => setSelectedHistoryAsset(asset)}
-                        className="text-xs font-semibold text-text-secondary hover:text-white flex items-center gap-1 bg-white/5 hover:bg-white/10 px-2.5 py-1.5 rounded-lg transition-colors shrink-0"
-                      >
-                        <List className="w-3.5 h-3.5" /> Histórico
-                      </button>
-                    </div>
 
-                    <div className="mt-2">
-                       <p className="text-sm text-text-secondary mb-1 font-medium">Saldo Total</p>
-                       <p className="text-2xl font-black text-accent tracking-tight">R$ {asset.saldoTotal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</p>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-4 pt-3 border-t border-white/[0.04]">
-                      <div>
-                        <p className="text-[10px] text-text-secondary uppercase font-bold tracking-wider mb-0.5">Total Aportado</p>
-                        <p className="text-sm font-bold text-blue-500">R$ {asset.totalAportes.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</p>
+                      <div className="flex flex-col gap-2">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="font-display font-semibold text-[24px] leading-none tracking-tight whitespace-nowrap">{brl(asset.saldoTotal)}</span>
+                          {asset.totalRendimentos !== 0 && (
+                            <span className={cn('text-xs font-semibold whitespace-nowrap', assetPct >= 0 ? 'text-[#00a888]' : 'text-danger')}>
+                              {assetPct >= 0 ? '+' : ''}{assetPct.toFixed(1).replace('.', ',')}%
+                            </span>
+                          )}
+                        </div>
+                        <div className="h-1.5 rounded-full bg-white/[0.07] overflow-hidden" title={`${((asset.saldoTotal / (grossBalance || 1)) * 100).toFixed(1)}% do patrimônio`}>
+                          <div className="h-full rounded-full bg-invest" style={{ width: `${Math.max(0, (asset.saldoTotal / maxAssetBalance) * 100)}%` }} />
+                        </div>
                       </div>
-                      <div>
-                        <p className="text-[10px] text-text-secondary uppercase font-bold tracking-wider mb-0.5">Rendimentos</p>
-                        <p className="text-sm font-bold text-green-500">R$ {asset.totalRendimentos.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</p>
+
+                      <div className="grid grid-cols-2 gap-3 pt-3 border-t border-white/[0.06]">
+                        <div>
+                          <p className="tag-mono !text-[10px] mb-1">Aportado</p>
+                          <p className="text-sm font-semibold text-invest-text">{brl(asset.totalAportes)}</p>
+                        </div>
+                        <div>
+                          <p className="tag-mono !text-[10px] mb-1">Rendimentos</p>
+                          <p className="text-sm font-semibold text-[#00a888]">{brl(asset.totalRendimentos)}</p>
+                        </div>
+                      </div>
+
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => openNewFor(asset)}
+                          className="flex-1 h-9 bg-invest/[0.12] hover:bg-invest/[0.22] text-invest-text font-semibold rounded-full text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" /> Aporte
+                        </button>
+                        <button
+                          onClick={() => openUpdateFor(asset)}
+                          className="flex-1 h-9 bg-[#00a888]/[0.12] hover:bg-[#00a888]/[0.22] text-[#00a888] font-semibold rounded-full text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <RefreshCcw className="w-3.5 h-3.5" /> Atualizar
+                        </button>
                       </div>
                     </div>
-
-                    <div className="flex gap-2 pt-2 mt-1">
-                       <button 
-                          onClick={() => {
-                            setEditingItem(null);
-                            reset();
-                            setValue('type', 'aporte');
-                            setValue('date', format(new Date(), 'yyyy-MM-dd'));
-                            setValue('asset_name', asset.asset_name);
-                            setValue('category_id', asset.category_id);
-                            setValue('bank_id', asset.bank_id);
-                            setIsModalOpen(true);
-                          }}
-                          className="flex-1 py-2.5 bg-blue-500/10 hover:bg-blue-500/20 text-blue-500 font-bold rounded-xl text-xs transition-colors flex items-center justify-center gap-1.5"
-                       >
-                         <Plus className="w-3.5 h-3.5" /> Aporte
-                       </button>
-                       <button 
-                          onClick={() => {
-                            reset();
-                            setValue('date', format(new Date(), 'yyyy-MM-dd'));
-                            setValue('asset_name', asset.asset_name);
-                            setValue('category_id', asset.category_id);
-                            setValue('bank_id', asset.bank_id);
-                            setIsUpdateBalanceModalOpen(true);
-                          }}
-                          className="flex-1 py-2.5 bg-green-500/10 hover:bg-green-500/20 text-green-500 font-bold rounded-xl text-xs transition-colors flex items-center justify-center gap-1.5"
-                       >
-                         <RefreshCcw className="w-3.5 h-3.5" /> Atualizar
-                       </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
-          </Card>
+          </div>
 
-          <Card>
-            <h3 className="text-xl font-bold mb-6">Alocação de Ativos</h3>
-            <div className="h-[300px]">
-              {chartData.length > 0 ? (
-                <ResponsiveContainer width="100%" height="100%">
-                  <RePieChart>
-                    <Pie
-                      data={chartData}
-                      innerRadius={70}
-                      outerRadius={90}
-                      paddingAngle={5}
-                      dataKey="value"
-                    >
-                      {chartData.map((entry, index) => (
-                        <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
-                      ))}
-                    </Pie>
-                    <Tooltip 
-                      contentStyle={{ 
-                        backgroundColor: '#141414', 
-                        border: '1px solid #262626',
-                        borderRadius: '12px'
-                      }}
-                    />
-                  </RePieChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className="h-full flex items-center justify-center text-text-secondary text-sm italic">
-                  Sem dados para exibir
-                </div>
-              )}
+          {/* Movimentações recentes */}
+          <aside className="xl:col-span-4 card !p-5 flex flex-col gap-3">
+            <div>
+              <h3 className="font-semibold text-lg">Movimentações recentes</h3>
+              <p className="text-xs text-text-secondary mt-0.5">Últimos lançamentos da lista</p>
             </div>
-            <div className="mt-6 space-y-3">
-              {chartData.map((cat, i) => (
-                <div key={cat.name} className="flex items-center justify-between text-sm">
-                  <div className="flex items-center gap-2">
-                    <div className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: COLORS[i % COLORS.length] }}></div>
-                    <span className="text-text-secondary">{cat.name}</span>
-                  </div>
-                  <div className="text-right">
-                    <p className="font-bold">R$ {cat.value.toLocaleString('pt-BR')}</p>
-                    <p className="text-[10px] text-text-secondary">{((cat.value / totalInvested) * 100).toFixed(1)}%</p>
-                  </div>
+            {recent.length === 0 ? (
+              <p className="text-sm text-text-secondary">Nenhuma movimentação.</p>
+            ) : recent.map(item => (
+              <div key={item.id} className="group flex items-center justify-between gap-3 py-2 border-b border-white/[0.06] last:border-0">
+                <div className="min-w-0 flex flex-col gap-1">
+                  <span className="text-sm font-medium truncate">{item.asset_name}</span>
+                  <span className="flex items-center gap-2 text-xs text-text-secondary">
+                    <TypePill type={item.type} />
+                    {formatDate(item.date)}
+                  </span>
                 </div>
-              ))}
-            </div>
-          </Card>
+                <div className="flex items-center gap-1 shrink-0">
+                  <span className={cn('text-sm font-semibold whitespace-nowrap mr-1', item.type === 'resgate' ? 'text-amber-500' : '')}>
+                    {item.type === 'resgate' ? '− ' : '+ '}{brl(Number(item.amount))}
+                  </span>
+                  <button onClick={() => openEdit(item)} className="w-8 h-8 rounded-full text-text-secondary hover:bg-white/[0.08] hover:text-foreground flex items-center justify-center opacity-60 group-hover:opacity-100 transition cursor-pointer" title="Editar" aria-label="Editar">
+                    <Edit2 className="w-3.5 h-3.5" />
+                  </button>
+                  <button onClick={() => setDeleteConfirmId(item.id)} className="w-8 h-8 rounded-full text-danger hover:bg-danger/10 flex items-center justify-center opacity-60 group-hover:opacity-100 transition cursor-pointer" title="Excluir" aria-label="Excluir">
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </aside>
         </div>
 
         {/* Delete Confirmation Modal */}
@@ -564,20 +749,20 @@ export default function InvestimentosPage() {
         </Modal>
 
         {selectedInvestmentIds.length > 0 && (
-          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-neutral-950/80 backdrop-blur-xl border border-border/80 px-6 py-4 rounded-2xl flex items-center gap-6 shadow-2xl animate-fade-in-up">
+          <div className="fixed bottom-24 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 glass !bg-panel/90 px-5 py-3 rounded-full flex items-center gap-5 shadow-2xl animate-fade-in-up">
             <span className="text-sm font-semibold text-text">
               {selectedInvestmentIds.length} {selectedInvestmentIds.length === 1 ? 'item selecionado' : 'itens selecionados'}
             </span>
             <div className="flex gap-2">
               <button 
                 onClick={() => setIsBulkDeleteConfirmOpen(true)}
-                className="px-4 py-2 bg-red-500/20 hover:bg-red-500/30 text-red-500 font-bold rounded-xl text-xs transition-colors flex items-center gap-1.5 border border-red-500/30 cursor-pointer"
+                className="h-9 px-4 bg-danger/15 hover:bg-danger/25 text-danger font-semibold rounded-full text-xs transition-colors flex items-center gap-1.5 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" /> Excluir
               </button>
               <button 
                 onClick={() => setSelectedInvestmentIds([])}
-                className="px-3 py-2 hover:bg-neutral-800 text-text-secondary hover:text-text font-bold rounded-xl text-xs transition-all cursor-pointer"
+                className="h-9 px-3 hover:bg-white/[0.08] text-text-secondary hover:text-foreground font-semibold rounded-full text-xs transition-all cursor-pointer"
               >
                 Cancelar
               </button>
