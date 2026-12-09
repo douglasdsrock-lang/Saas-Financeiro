@@ -68,3 +68,36 @@ export function pctOfCdi(actualGain: number, cdiGain: number): number | null {
   if (!(cdiGain > 0.5)) return null;
   return (actualGain / cdiGain) * 100;
 }
+
+// Busca a taxa diária do CDI (série 12 do SGS / Banco Central) direto do navegador.
+// O Banco Central libera acesso pelo navegador, mas bloqueia servidores em nuvem (ex.: Cloudflare).
+// Guarda o resultado por 6 horas no navegador para não consultar a cada visita.
+const SGS_URL = 'https://api.bcb.gov.br/dados/serie/bcdata.sgs.12/dados';
+const CDI_CACHE_KEY = 'cdi-cache-v1';
+const CDI_CACHE_MS = 6 * 60 * 60 * 1000;
+
+export async function fetchCdiDays(fromIso: string): Promise<CdiDay[]> {
+  const today = new Date();
+  const todayIso = today.toISOString().slice(0, 10);
+  // O Banco Central aceita no máximo 10 anos por consulta de série diária
+  const minDate = new Date(today);
+  minDate.setFullYear(minDate.getFullYear() - 10);
+  minDate.setDate(minDate.getDate() + 1);
+  const minIso = minDate.toISOString().slice(0, 10);
+  const from = fromIso < minIso ? minIso : fromIso > todayIso ? todayIso : fromIso;
+
+  try {
+    const cached = JSON.parse(localStorage.getItem(CDI_CACHE_KEY) || 'null');
+    if (cached && cached.from <= from && Date.now() - cached.at < CDI_CACHE_MS) return cached.days as CdiDay[];
+  } catch { /* cache inválido: busca de novo */ }
+
+  const toBr = (iso: string) => { const [y, m, d] = iso.split('-'); return `${d}/${m}/${y}`; };
+  const res = await fetch(`${SGS_URL}?formato=json&dataInicial=${toBr(from)}&dataFinal=${toBr(todayIso)}`, { headers: { Accept: 'application/json' } });
+  if (!res.ok) throw new Error(`Banco Central respondeu ${res.status}`);
+  const raw = (await res.json()) as { data: string; valor: string }[];
+  const days = raw
+    .map(r => { const [d, m, y] = r.data.split('/'); return { date: `${y}-${m}-${d}`, rate: Number(r.valor) }; })
+    .filter(r => Number.isFinite(r.rate));
+  try { localStorage.setItem(CDI_CACHE_KEY, JSON.stringify({ from, at: Date.now(), days })); } catch { /* sem espaço: segue sem cache */ }
+  return days;
+}

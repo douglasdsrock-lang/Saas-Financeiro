@@ -13,7 +13,7 @@ import SidebarLayout from '@/components/sidebar-layout';
 import { ResponsiveContainer, PieChart as RePieChart, Pie, Cell, Tooltip, AreaChart, Area, XAxis, YAxis, CartesianGrid } from 'recharts';
 import { toast } from '@/components/toast';
 import SavingsGoals from '@/components/savings-goals';
-import { buildCdiIndex, cdiGainFor, pctOfCdi, type CdiIndex } from '@/lib/cdi';
+import { buildCdiIndex, cdiGainFor, pctOfCdi, type CdiIndex, fetchCdiDays } from '@/lib/cdi';
 
 // Mesma paleta categórica do dashboard (validada no fundo escuro)
 const CAT_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef'];
@@ -291,9 +291,8 @@ export default function InvestimentosPage() {
   useEffect(() => {
     if (!earliestDate) return;
     let cancelled = false;
-    fetch(`/api/cdi?from=${earliestDate}`)
-      .then(r => (r.ok ? r.json() : null))
-      .then(json => { if (!cancelled && json?.days) setCdiIndex(buildCdiIndex(json.days)); })
+    fetchCdiDays(earliestDate)
+      .then(days => { if (!cancelled && days.length) setCdiIndex(buildCdiIndex(days)); })
       .catch(() => { /* sem CDI: a comparação só não aparece */ });
     return () => { cancelled = true; };
   }, [earliestDate]);

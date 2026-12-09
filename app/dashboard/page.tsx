@@ -98,6 +98,8 @@ export default function DashboardPage() {
   const [recurringBillsReminders, setRecurringBillsReminders] = useState<any[]>([]);
   const [recurringIncomesReminders, setRecurringIncomesReminders] = useState<any[]>([]);
   const [cardBillReminders, setCardBillReminders] = useState<any[]>([]);
+  // Virada do mês: contas do mês seguinte que vencem nos próximos 7 dias
+  const [nextMonthDue, setNextMonthDue] = useState<any[]>([]);
   const [activeBudgets, setActiveBudgets] = useState<any[]>([]);
   const [cardsOverview, setCardsOverview] = useState<any[]>([]);
   const [showAllCategories, setShowAllCategories] = useState(false);
@@ -442,6 +444,25 @@ export default function DashboardPage() {
         return expenseDateStr <= endStr;
       });
       setPendingExpenses(currentPendingNonCard);
+
+      // Virada do mês: o que vence no começo do mês seguinte, dentro dos próximos 7 dias
+      const todayD = new Date();
+      const windowEndStr = format(addDays(todayD, 7), 'yyyy-MM-dd');
+      const nextStartD = startOfMonth(addMonths(currentDate, 1));
+      const nextStartStr = format(nextStartD, 'yyyy-MM-dd');
+      const upcomingNext: any[] = [];
+      if (isSameMonth(currentDate, todayD) && windowEndStr >= nextStartStr) {
+        pendingNonCardExpenses
+          .filter((e: any) => { const d = e.date.split('T')[0]; return d >= nextStartStr && d <= windowEndStr; })
+          .forEach((e: any) => upcomingNext.push({ kind: 'expense', item: e, date: e.date.split('T')[0] }));
+        recurringBills
+          .filter((b: any) => b.payment_method !== 'Cartão de Crédito')
+          .forEach((b: any) => {
+            const d = format(clampedDate(nextStartD.getFullYear(), nextStartD.getMonth(), Number(b.due_day) || 1), 'yyyy-MM-dd');
+            if (d <= windowEndStr) upcomingNext.push({ kind: 'bill', item: b, date: d });
+          });
+      }
+      setNextMonthDue(upcomingNext);
 
       // Check for unpaid recurring items
       const unpaidRecurringBills = recurringBills.filter((bill: any) => {
@@ -1078,7 +1099,16 @@ export default function DashboardPage() {
   // Aviso de vencimento: contas vencidas ou que vencem nos próximos 7 dias (só no mês atual)
   const DUE_WINDOW = 7;
   const dueLimitStr = format(addDays(new Date(), DUE_WINDOW), 'yyyy-MM-dd');
-  const dueSoon = isThisMonth ? agenda.filter(a => !a.receive && a.date <= dueLimitStr) : [];
+  // Contas do mês seguinte: avulsas podem ser pagas aqui; contas fixas só avisam
+  // (a baixa da conta fixa do mês seguinte é feita quando o mês virar, para não contar como paga no mês atual)
+  const nextMonthItems = nextMonthDue.map((n: any) => n.kind === 'expense'
+    ? { key: n.item.id, date: n.date, name: n.item.description, kind: 'Avulsa', receive: false, amount: Number(n.item.amount),
+        onDone: (o?: PayOpts) => handleConfirmExpensePayment(n.item.id, o), doneLabel: 'Confirmar pagamento', infoOnly: false }
+    : { key: `next-${n.item.id}`, date: n.date, name: n.item.name, kind: 'Conta fixa', receive: false, amount: Number(n.item.amount),
+        onDone: async () => false, doneLabel: '', infoOnly: true });
+  const dueSoon: any[] = isThisMonth
+    ? [...agenda.filter(a => !a.receive && a.date <= dueLimitStr), ...nextMonthItems].sort((a, b) => a.date.localeCompare(b.date))
+    : [];
   const overdueCount = dueSoon.filter(a => a.date < todayStr).length;
   const upcomingCount = dueSoon.length - overdueCount;
   const dueSoonTotal = dueSoon.reduce((s, a) => s + a.amount, 0);
@@ -1327,6 +1357,11 @@ export default function DashboardPage() {
                       </div>
                     </div>
                     <span className="text-sm font-semibold whitespace-nowrap">{brl(item.amount)}</span>
+                    {item.infoOnly ? (
+                      <span className="w-9 h-9 shrink-0 rounded-full border border-dashed border-white/[0.16] text-text-secondary flex items-center justify-center" title="Conta do mês que vem: dá baixa quando o mês virar">
+                        <BellRing className="w-3.5 h-3.5" />
+                      </span>
+                    ) : (
                     <button
                       onClick={() => openPayConfirm(item)}
                       className="w-9 h-9 shrink-0 rounded-full border border-white/[0.16] text-accent hover:bg-accent hover:text-on-accent hover:border-accent flex items-center justify-center transition-colors cursor-pointer"
@@ -1335,6 +1370,7 @@ export default function DashboardPage() {
                     >
                       <Check className="w-4 h-4" strokeWidth={2.4} />
                     </button>
+                    )}
                   </div>
                 );
               })}
