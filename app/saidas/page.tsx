@@ -7,7 +7,8 @@ import { Card } from '@/components/ui/card';
 import Modal from '@/components/ui/modal';
 import { Plus, Edit2, Trash2, Search, Filter, Calendar as CalendarIcon, AlertCircle, RefreshCcw, CreditCard, Upload, Check, AlertTriangle, Info, TrendingDown, Wallet, ChevronLeft, ChevronRight } from 'lucide-react';
 import Link from 'next/link';
-import { bankColor, findBrazilBank } from '@/lib/banks';
+import { findBrazilBank } from '@/lib/banks';
+import BankLogo from '@/components/bank-logo';
 import { useForm } from 'react-hook-form';
 import { format, startOfMonth, endOfMonth } from 'date-fns';
 import { getBillCycle, splitIntoInstallments, installmentDate } from '@/lib/finance';
@@ -770,7 +771,7 @@ export default function SaidasPage() {
                     filters.credit_card_id === cc.id ? 'border-foreground/60 text-foreground font-semibold bg-white/[0.05]' : 'border-white/[0.12] text-text-secondary hover:text-foreground'
                   )}
                 >
-                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: bankColor(findBrazilBank(cc.bank) ? cc.bank : cc.name, null, CAT_COLORS[idx % CAT_COLORS.length]) }} />
+                  <BankLogo name={findBrazilBank(cc.bank) ? cc.bank : cc.name} color={findBrazilBank(cc.bank) || findBrazilBank(cc.name) ? null : CAT_COLORS[idx % CAT_COLORS.length]} size={20} className="-ml-1.5" />
                   {cc.name}
                 </button>
               ))}
@@ -795,9 +796,13 @@ export default function SaidasPage() {
         {selectedCard && cycle && (
           <section className="card !p-5 grid grid-cols-1 md:grid-cols-[minmax(0,1.2fr)_repeat(3,minmax(0,1fr))] gap-5 items-center">
             <div className="flex items-center gap-4 min-w-0">
-              <div className="w-12 h-12 rounded-[14px] bg-accent text-on-accent flex items-center justify-center shrink-0">
-                <CreditCard className="w-6 h-6" />
-              </div>
+              {findBrazilBank(selectedCard.bank) || findBrazilBank(selectedCard.name) ? (
+                <BankLogo name={findBrazilBank(selectedCard.bank) ? selectedCard.bank : selectedCard.name} size={48} />
+              ) : (
+                <div className="w-12 h-12 rounded-[14px] bg-accent text-on-accent flex items-center justify-center shrink-0">
+                  <CreditCard className="w-6 h-6" />
+                </div>
+              )}
               <div className="min-w-0">
                 <h2 className="font-semibold text-xl truncate">{selectedCard.name}</h2>
                 <div className="flex items-center gap-1 mt-1">

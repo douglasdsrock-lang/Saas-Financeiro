@@ -24,7 +24,8 @@ import {
 import { useForm } from 'react-hook-form';
 import SidebarLayout from '@/components/sidebar-layout';
 import { cn } from '@/lib/utils';
-import { BRAZIL_BANKS, findBrazilBank, bankColor, bankInk } from '@/lib/banks';
+import { BRAZIL_BANKS, findBrazilBank, bankColor } from '@/lib/banks';
+import BankLogo from '@/components/bank-logo';
 
 type TabType = 'people' | 'banks' | 'credit_cards' | 'categories' | 'recurring_bills' | 'recurring_incomes';
 
@@ -298,9 +299,7 @@ export default function CadastrosPage() {
                         selected ? 'border-accent bg-accent/[0.08]' : 'border-white/[0.08] hover:border-white/[0.2] bg-white/[0.02]'
                       )}
                     >
-                      <span className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold" style={{ backgroundColor: b.color, color: bankInk(b.color) }}>
-                        {b.name.charAt(0)}
-                      </span>
+                      <BankLogo name={b.name} size={34} />
                       <span className="truncate w-full">{b.name}</span>
                     </button>
                   );
@@ -606,9 +605,7 @@ export default function CadastrosPage() {
               const nCards = creditCards.filter(c => c.bank_id === item.id).length;
               return (
                 <div key={item.id} className="group flex items-center gap-3 p-4 rounded-[18px] bg-white/[0.03] border border-white/[0.07] hover:border-white/[0.14] transition-colors">
-                  <span className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-sm font-bold" style={{ backgroundColor: bankColor(item.name, item.color), color: bankInk(bankColor(item.name, item.color)) }}>
-                    {(findBrazilBank(item.name)?.name || item.name || '?').charAt(0).toUpperCase()}
-                  </span>
+                  <BankLogo name={item.name} color={item.color} size={40} />
                   <div className="min-w-0 flex-1">
                     <p className="font-semibold truncate">{item.name}</p>
                     <p className="text-xs text-text-secondary mt-0.5 truncate">
@@ -638,7 +635,7 @@ export default function CadastrosPage() {
                         {bank?.name || item.bank || 'Sem banco'}{personName(item.holder_id) ? ` · ${personName(item.holder_id)}` : ''}
                       </p>
                     </div>
-                    <CreditCard className="w-5 h-5 shrink-0" style={{ color }} />
+                    <BankLogo name={findBrazilBank(bank?.name || item.bank) ? (bank?.name || item.bank) : item.name} color={bank?.color} size={34} />
                   </div>
                   <div className="relative">
                     <p className="tag-mono !text-[10px]">Limite</p>

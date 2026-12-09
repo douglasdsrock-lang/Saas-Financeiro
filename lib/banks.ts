@@ -1,8 +1,12 @@
 // Principais bancos do Brasil com a cor da marca de cada um.
+// Isotipos em /public/banks/<id>.svg, do repositório público Tgentil/Bancos-em-SVG
+// (as marcas pertencem aos respectivos bancos; usadas só para identificar o banco).
 // `match` são trechos do nome usados para reconhecer um banco já cadastrado
 // (ex.: "Inter Ale" → Inter), assim bancos antigos sem cor também ganham a cor certa.
 
 export type BrazilBank = { id: string; name: string; color: string; match: string[] };
+
+export const bankLogoSrc = (b: BrazilBank) => `/banks/${b.id}.svg`;
 
 export const BRAZIL_BANKS: BrazilBank[] = [
   { id: 'nubank', name: 'Nubank', color: '#820AD1', match: ['nubank', 'nu bank', 'nu pagamentos', 'nu'] },
