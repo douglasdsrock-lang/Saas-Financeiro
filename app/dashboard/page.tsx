@@ -682,14 +682,48 @@ export default function DashboardPage() {
             saidas: predictedExpense
           });
         } else {
-          // Future months: recurring only
+          // Meses futuros: receitas fixas + contas fixas + faturas de cartão já comprometidas
+          // (parcelas lançadas) + outros gastos já lançados para aquele mês.
           const monthRecurringIncomes = recurringIncomes.reduce((sum: number, inc: any) => sum + Number(inc.amount), 0);
           const monthRecurringBills = recurringBills.reduce((sum: number, bill: any) => sum + Number(bill.amount), 0);
-          
+
+          // Contas fixas já são somadas acima; despesas ligadas a elas ficam de fora para não contar duas vezes
+          const futureExpenses = [...allPaidExpenses, ...pendingExpenses].filter((e: any) => !e.recurring_bill_id);
+          const tYear = targetDate.getFullYear();
+          const tMonth = targetDate.getMonth();
+
+          let monthCardBills = 0;
+          creditCards.forEach((card: any) => {
+            const dueDay = card.due_day || 10;
+            const closingDay = card.closing_day || (dueDay > 7 ? dueDay - 7 : 1);
+            const { start: cStart, end: cEnd } = getBillCycle(tYear, tMonth, closingDay, dueDay);
+            monthCardBills += futureExpenses
+              .filter((e: any) => {
+                const d = e.date.split('T')[0];
+                return isCardPayment(e) && e.credit_card_id === card.id && d >= cStart && d <= cEnd;
+              })
+              .reduce((sum: number, e: any) => sum + Number(e.amount), 0);
+            // Parcelas no formato antigo (tabela installments)
+            monthCardBills += pendingInstallments
+              .filter((inst: any) => {
+                const purchase = allCardPurchases.find((pp: any) => pp.id === inst.purchase_id);
+                return purchase && purchase.card_id === card.id && inst.due_date >= cStart && inst.due_date <= cEnd;
+              })
+              .reduce((sum: number, inst: any) => sum + Number(inst.amount), 0);
+          });
+
+          const tKey = format(targetDate, 'yyyy-MM');
+          const monthOtherExpenses = futureExpenses
+            .filter((e: any) => !isCardPayment(e) && !isStatementPayment(e) && String(e.date).startsWith(tKey))
+            .reduce((sum: number, e: any) => sum + Number(e.amount), 0);
+
           projection.push({
             name: monthName,
             entradas: monthRecurringIncomes,
-            saidas: monthRecurringBills
+            saidas: monthRecurringBills + monthCardBills + monthOtherExpenses,
+            fixas: monthRecurringBills,
+            cartao: monthCardBills,
+            outras: monthOtherExpenses
           });
         }
       }
@@ -1099,6 +1133,36 @@ export default function DashboardPage() {
     formatter: (value: any) => brl(Number(value)),
   };
 
+  const ProjectionTooltip = ({ active, payload }: any) => {
+    if (!active || !payload?.length) return null;
+    const p = payload[0].payload;
+    const row = (label: string, value: number, strong = false) => (
+      <div className="flex justify-between gap-6">
+        <span style={{ color: cc.textSecondary }}>{label}</span>
+        <span style={{ color: cc.text, fontWeight: strong ? 600 : 400 }}>{brl(value)}</span>
+      </div>
+    );
+    return (
+      <div style={{ ...tooltipStyle.contentStyle, padding: '10px 12px', minWidth: 210 }} className="flex flex-col gap-1">
+        <div style={{ color: cc.textSecondary }} className="mb-1">
+          {p.name}{p.past ? ' · realizado' : p.current ? ' · previsto' : ' · projeção'}
+        </div>
+        {row('Entradas', p.entradas, true)}
+        {row('Saídas', p.saidas, true)}
+        {p.fixas !== undefined && (
+          <div className="flex flex-col gap-0.5 pl-3 text-[11px]">
+            {row('Contas fixas', p.fixas)}
+            {row('Faturas de cartão', p.cartao)}
+            {p.outras > 0 && row('Outros lançados', p.outras)}
+          </div>
+        )}
+        <div className="mt-1 pt-1" style={{ borderTop: `1px solid ${cc.tooltipBorder}` }}>
+          {row(p.entradas - p.saidas >= 0 ? 'Sobra' : 'Falta', Math.abs(p.entradas - p.saidas), true)}
+        </div>
+      </div>
+    );
+  };
+
   const ProjectionTick = ({ x, y, payload }: any) => {
     const p = projectionData.find((d: any) => d.name === payload.value);
     const left = p ? p.entradas - p.saidas : 0;
@@ -1293,7 +1357,7 @@ export default function DashboardPage() {
             <div className="flex flex-wrap justify-between items-start gap-3">
               <div>
                 <h2 className="font-semibold text-[22px]">Projeção dos próximos meses</h2>
-                <p className="text-xs text-text-secondary mt-1">Mês anterior realizado · mês atual com pendentes · seguintes com receitas e contas fixas</p>
+                <p className="text-xs text-text-secondary mt-1">Mês anterior realizado · mês atual com pendentes · seguintes com fixas + faturas já parceladas</p>
               </div>
               <div className="flex gap-4 text-xs text-text-secondary">
                 <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-[3px] bg-accent" />Entradas</span>
@@ -1310,7 +1374,7 @@ export default function DashboardPage() {
                     tick={{ fill: cc.textSecondary, fontSize: 11 }}
                     tickFormatter={(v) => (v >= 1000 ? `R$ ${Math.round(v / 1000)}k` : `R$ ${v}`)}
                   />
-                  <Tooltip {...tooltipStyle} cursor={{ fill: cc.cursor }} />
+                  <Tooltip content={<ProjectionTooltip />} cursor={{ fill: cc.cursor }} />
                   <Bar dataKey="entradas" name="Entradas" radius={[4, 4, 0, 0]} maxBarSize={36}>
                     {projectionData.map((p: any, i: number) => (
                       <Cell key={`in-${i}`} fill={cc.accent} fillOpacity={p.current ? 1 : 0.45} />
