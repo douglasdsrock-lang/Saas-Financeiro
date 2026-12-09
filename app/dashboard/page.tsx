@@ -5,10 +5,12 @@ import Link from 'next/link';
 import SidebarLayout from '@/components/sidebar-layout';
 import {
   AlertCircle,
+  BellRing,
   Check,
   ChevronLeft,
   ChevronRight,
   CreditCard,
+  X,
   Plus,
   RefreshCcw,
   TrendingDown,
@@ -33,11 +35,15 @@ import {
 } from 'recharts';
 import { supabase } from '@/lib/supabase';
 import { handleSupabaseError } from '@/lib/utils';
-import { format, startOfMonth, endOfMonth, subMonths, addMonths, subDays, isSameMonth } from 'date-fns';
+import { format, startOfMonth, endOfMonth, subMonths, addMonths, subDays, addDays, isSameMonth, differenceInCalendarDays, parseISO } from 'date-fns';
 import { getBillCycle, clampedDate } from '@/lib/finance';
 import { useChartColors } from '@/components/theme-provider';
 import { ptBR } from 'date-fns/locale';
 import { toast } from '@/components/toast';
+import Modal from '@/components/ui/modal';
+
+// Data e valor informados ao dar baixa (pagamento ou recebimento)
+type PayOpts = { date: string; amount: number };
 
 // Paleta categórica validada no fundo escuro (dataviz validate_palette: todas as checagens passam).
 // Vermelho fica fora: é reservado para alerta.
@@ -94,6 +100,15 @@ export default function DashboardPage() {
   const [activeBudgets, setActiveBudgets] = useState<any[]>([]);
   const [cardsOverview, setCardsOverview] = useState<any[]>([]);
   const [showAllCategories, setShowAllCategories] = useState(false);
+  // Aviso de vencimento dispensado: guarda qual conjunto de contas foi dispensado (volta no dia seguinte ou se surgir conta nova)
+  // Janela de baixa: pergunta data e valor antes de lançar
+  const [payConfirm, setPayConfirm] = useState<any>(null);
+  const [payDateValue, setPayDateValue] = useState('');
+  const [payAmountValue, setPayAmountValue] = useState('');
+  const [paySaving, setPaySaving] = useState(false);
+  const [hiddenDueKey, setHiddenDueKey] = useState<string | null>(() =>
+    typeof window !== 'undefined' ? window.localStorage.getItem('due-alert-hidden') : null
+  );
 
   const fetchDashboardData = React.useCallback(async (isBackground = false) => {
     if (!supabase) {
@@ -807,15 +822,15 @@ export default function DashboardPage() {
     fetchDashboardData();
   }, [fetchDashboardData]);
 
-  const handlePayBill = async (bill: any) => {
+  const handlePayBill = async (bill: any, opts?: PayOpts): Promise<boolean> => {
     try {
       const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
+      if (!user) return false;
 
       const { error } = await supabase.from('expenses').insert([{
         description: `Pagamento: ${bill.name}`,
-        amount: bill.amount,
-        date: `${format(new Date(), 'yyyy-MM-dd')}T12:00:00`,
+        amount: opts?.amount ?? bill.amount,
+        date: `${opts?.date ?? format(new Date(), 'yyyy-MM-dd')}T12:00:00`,
         category_id: bill.category_id,
         person_id: bill.responsible_id,
         payment_method: bill.payment_method,
@@ -828,20 +843,22 @@ export default function DashboardPage() {
 
       if (error) throw error;
       fetchDashboardData(true);
+      return true;
     } catch (error: any) {
       toast.error(`Erro ao pagar conta: ${error.message}`);
+      return false;
     }
   };
 
-  const handleReceiveIncome = async (income: any) => {
+  const handleReceiveIncome = async (income: any, opts?: PayOpts): Promise<boolean> => {
     try {
       const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
+      if (!user) return false;
 
       const { error } = await supabase.from('incomes').insert([{
         description: `Recebimento: ${income.name}`,
-        amount: income.amount,
-        date: `${format(new Date(), 'yyyy-MM-dd')}T12:00:00`,
+        amount: opts?.amount ?? income.amount,
+        date: `${opts?.date ?? format(new Date(), 'yyyy-MM-dd')}T12:00:00`,
         category_id: income.category_id,
         person_id: income.person_id,
         bank_id: income.bank_id,
@@ -851,54 +868,63 @@ export default function DashboardPage() {
 
       if (error) throw error;
       fetchDashboardData(true);
+      return true;
     } catch (error: any) {
       toast.error(`Erro ao receber receita: ${error.message}`);
+      return false;
     }
   };
 
-  const handleConfirmExpensePayment = async (expenseId: string) => {
+  const handleConfirmExpensePayment = async (expenseId: string, opts?: PayOpts): Promise<boolean> => {
     try {
       const { error } = await supabase
         .from('expenses')
         .update({ 
-          status: 'paid', 
-          date: new Date().toISOString() // Update date to payment date for correct balance impact
+          status: 'paid',
+          // Data informada no pagamento (ou hoje), para o saldo cair no dia certo
+          date: `${opts?.date ?? format(new Date(), 'yyyy-MM-dd')}T12:00:00`,
+          ...(opts ? { amount: opts.amount } : {})
         })
         .eq('id', expenseId);
 
       if (error) throw error;
       fetchDashboardData(true);
+      return true;
     } catch (error: any) {
       toast.error(`Erro ao confirmar pagamento: ${error.message}`);
+      return false;
     }
   };
 
-  const handleConfirmIncomeReceipt = async (incomeId: string) => {
+  const handleConfirmIncomeReceipt = async (incomeId: string, opts?: PayOpts): Promise<boolean> => {
     try {
       const { error } = await supabase
         .from('incomes')
         .update({ 
-          status: 'paid', 
-          date: new Date().toISOString() // Update date to receipt date for correct balance impact
+          status: 'paid',
+          date: `${opts?.date ?? format(new Date(), 'yyyy-MM-dd')}T12:00:00`,
+          ...(opts ? { amount: opts.amount } : {})
         })
         .eq('id', incomeId);
 
       if (error) throw error;
       fetchDashboardData(true);
+      return true;
     } catch (error: any) {
       toast.error(`Erro ao confirmar recebimento: ${error.message}`);
+      return false;
     }
   };
 
-  const handlePayCardBill = async (bill: any) => {
+  const handlePayCardBill = async (bill: any, opts?: PayOpts): Promise<boolean> => {
     if (bill.amount <= 0) {
       toast.info('Esta fatura não possui gastos pendentes para pagar.');
-      return;
+      return false;
     }
 
     try {
       const { data: { user } } = await supabase.auth.getUser();
-      if (!user) return;
+      if (!user) return false;
 
       // 1. Fetch categories to find a suitable one (e.g. "Outros" or "Cartão de Crédito")
       const { data: categories } = await supabase
@@ -914,8 +940,8 @@ export default function DashboardPage() {
       // 2. Insert card statement payment expense
       const { error: insertError } = await supabase.from('expenses').insert([{
         description: `Pagamento Fatura ${bill.cardName}`,
-        amount: bill.amount,
-        date: `${format(new Date(), 'yyyy-MM-dd')}T12:00:00`,
+        amount: opts?.amount ?? bill.amount,
+        date: `${opts?.date ?? format(new Date(), 'yyyy-MM-dd')}T12:00:00`,
         category_id: categoryId,
         person_id: bill.holderId,
         payment_method: 'Pix',
@@ -947,8 +973,10 @@ export default function DashboardPage() {
       }
 
       fetchDashboardData(true);
+      return true;
     } catch (error: any) {
       toast.error(`Erro ao pagar fatura: ${error.message}`);
+      return false;
     }
   };
 
@@ -1025,26 +1053,71 @@ export default function DashboardPage() {
   const agenda = [
     ...cardBillReminders.map((b: any) => ({
       key: b.id, date: dateFromDay(b.due_day), name: b.name, kind: 'Fatura', receive: false,
-      amount: b.amount, onDone: () => handlePayCardBill(b), doneLabel: 'Pagar fatura'
+      amount: b.amount, onDone: (o?: PayOpts) => handlePayCardBill(b, o), doneLabel: 'Pagar fatura'
     })),
     ...pendingExpenses.map((e: any) => ({
       key: e.id, date: e.date.split('T')[0], name: e.description, kind: 'Avulsa', receive: false,
-      amount: Number(e.amount), onDone: () => handleConfirmExpensePayment(e.id), doneLabel: 'Confirmar pagamento'
+      amount: Number(e.amount), onDone: (o?: PayOpts) => handleConfirmExpensePayment(e.id, o), doneLabel: 'Confirmar pagamento'
     })),
     ...recurringBillsReminders.map((b: any) => ({
       key: b.id, date: dateFromDay(b.due_day), name: b.name, kind: 'Conta fixa', receive: false,
-      amount: Number(b.amount), onDone: () => handlePayBill(b), doneLabel: 'Marcar como pago'
+      amount: Number(b.amount), onDone: (o?: PayOpts) => handlePayBill(b, o), doneLabel: 'Marcar como pago'
     })),
     ...pendingIncomes.map((i: any) => ({
       key: i.id, date: i.date.split('T')[0], name: i.description, kind: 'Receita', receive: true,
-      amount: Number(i.amount), onDone: () => handleConfirmIncomeReceipt(i.id), doneLabel: 'Confirmar recebimento'
+      amount: Number(i.amount), onDone: (o?: PayOpts) => handleConfirmIncomeReceipt(i.id, o), doneLabel: 'Confirmar recebimento'
     })),
     ...recurringIncomesReminders.map((i: any) => ({
       key: i.id, date: dateFromDay(i.due_day), name: i.name, kind: 'Receita fixa', receive: true,
-      amount: Number(i.amount), onDone: () => handleReceiveIncome(i), doneLabel: 'Marcar como recebido'
+      amount: Number(i.amount), onDone: (o?: PayOpts) => handleReceiveIncome(i, o), doneLabel: 'Marcar como recebido'
     })),
   ].sort((a, b) => a.date.localeCompare(b.date));
   const toPay = agenda.filter(a => !a.receive).reduce((s, a) => s + a.amount, 0);
+
+  // Aviso de vencimento: contas vencidas ou que vencem nos próximos 7 dias (só no mês atual)
+  const DUE_WINDOW = 7;
+  const dueLimitStr = format(addDays(new Date(), DUE_WINDOW), 'yyyy-MM-dd');
+  const dueSoon = isThisMonth ? agenda.filter(a => !a.receive && a.date <= dueLimitStr) : [];
+  const overdueCount = dueSoon.filter(a => a.date < todayStr).length;
+  const upcomingCount = dueSoon.length - overdueCount;
+  const dueSoonTotal = dueSoon.reduce((s, a) => s + a.amount, 0);
+  const dueAlertKey = `${todayStr}|${dueSoon.map(a => a.key).join(',')}`;
+  const showDueAlert = dueSoon.length > 0 && hiddenDueKey !== dueAlertKey;
+  const hideDueAlert = () => {
+    window.localStorage.setItem('due-alert-hidden', dueAlertKey);
+    setHiddenDueKey(dueAlertKey);
+  };
+  const openPayConfirm = (item: any) => {
+    setPayConfirm(item);
+    // Já venceu: sugere a data do vencimento (quem entra dias depois costuma ter pago no dia); senão, hoje
+    setPayDateValue(item.date < todayStr ? item.date : todayStr);
+    setPayAmountValue(Number(item.amount).toFixed(2).replace('.', ','));
+  };
+  const parseMoney = (v: string) => {
+    const clean = v.replace(/[^\d,.-]/g, '');
+    const n = clean.includes(',') ? Number(clean.replace(/\./g, '').replace(',', '.')) : Number(clean);
+    return Number.isFinite(n) ? n : NaN;
+  };
+  const payAmountNumber = parseMoney(payAmountValue);
+  const payFormValid = !!payDateValue && payDateValue <= todayStr && payAmountNumber > 0;
+  const submitPayConfirm = async () => {
+    if (!payConfirm || !payFormValid || paySaving) return;
+    setPaySaving(true);
+    const ok = await payConfirm.onDone({ date: payDateValue, amount: Math.round(payAmountNumber * 100) / 100 });
+    setPaySaving(false);
+    if (ok) {
+      const [y, m, d] = payDateValue.split('-');
+      toast.success(`${payConfirm.name}: ${payConfirm.receive ? 'recebido' : 'pago'} em ${d}/${m}/${y}.`);
+      setPayConfirm(null);
+    }
+  };
+  const dueLabel = (date: string) => {
+    const diff = differenceInCalendarDays(parseISO(date), parseISO(todayStr));
+    if (diff < 0) return diff === -1 ? 'venceu ontem' : `venceu há ${-diff} dias`;
+    if (diff === 0) return 'vence hoje';
+    if (diff === 1) return 'vence amanhã';
+    return `vence em ${diff} dias`;
+  };
   const toReceive = agenda.filter(a => a.receive).reduce((s, a) => s + a.amount, 0);
 
   const balanceForecast = stats.predictedBalance;
@@ -1204,6 +1277,66 @@ export default function DashboardPage() {
             </Link>
           </div>
         </header>
+
+        {/* Aviso de vencimento */}
+        {showDueAlert && (
+          <section
+            className={`card !p-4 sm:!p-5 flex flex-col gap-3 border ${overdueCount > 0 ? '!border-danger/40' : '!border-accent/30'}`}
+            aria-label="Contas a vencer"
+          >
+            <div className="flex items-start gap-3">
+              <span className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${overdueCount > 0 ? 'bg-danger/15 text-danger' : 'bg-accent/15 text-accent'}`}>
+                <BellRing className="w-5 h-5" />
+              </span>
+              <div className="flex-1 min-w-0">
+                <h2 className="font-semibold text-[17px] leading-snug">
+                  {overdueCount > 0 && <span className="text-danger">{overdueCount} {overdueCount === 1 ? 'conta vencida' : 'contas vencidas'}</span>}
+                  {overdueCount > 0 && upcomingCount > 0 && ' e '}
+                  {upcomingCount > 0 && `${upcomingCount} ${upcomingCount === 1 ? 'vence' : 'vencem'} nos próximos ${DUE_WINDOW} dias`}
+                </h2>
+                <p className="text-sm text-text-secondary">Total de {brl(dueSoonTotal)}. Marque como pago aqui mesmo.</p>
+              </div>
+              <button
+                onClick={hideDueAlert}
+                className="w-9 h-9 -mr-1 -mt-1 rounded-full flex items-center justify-center text-text-secondary hover:text-foreground hover:bg-white/[0.08] shrink-0 cursor-pointer"
+                aria-label="Dispensar aviso por hoje"
+                title="Dispensar por hoje"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-2">
+              {dueSoon.map(item => {
+                const late = item.date < todayStr;
+                return (
+                  <div key={`due-${item.kind}-${item.key}`} className="flex items-center gap-3 rounded-[14px] bg-white/[0.04] px-3 py-2.5">
+                    <div className="w-9 shrink-0 text-center">
+                      <div className={`font-display font-extrabold text-lg leading-none ${late ? 'text-danger' : ''}`}>{item.date.slice(8, 10)}</div>
+                      <div className="font-mono text-[10px] text-text-secondary uppercase">
+                        {format(parseISO(item.date), 'MMM', { locale: ptBR }).replace('.', '')}
+                      </div>
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm font-medium truncate">{item.name}</div>
+                      <div className={`text-xs ${late ? 'text-danger' : 'text-text-secondary'}`}>
+                        {item.kind} · {dueLabel(item.date)}
+                      </div>
+                    </div>
+                    <span className="text-sm font-semibold whitespace-nowrap">{brl(item.amount)}</span>
+                    <button
+                      onClick={() => openPayConfirm(item)}
+                      className="w-9 h-9 shrink-0 rounded-full border border-white/[0.16] text-accent hover:bg-accent hover:text-on-accent hover:border-accent flex items-center justify-center transition-colors cursor-pointer"
+                      aria-label={`${item.doneLabel}: ${item.name}`}
+                      title={item.doneLabel}
+                    >
+                      <Check className="w-4 h-4" strokeWidth={2.4} />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        )}
 
         {/* Números do mês */}
         <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5 gap-4">
@@ -1403,7 +1536,7 @@ export default function DashboardPage() {
                         {item.receive ? '+ ' : '− '}{brl(item.amount)}
                       </span>
                       <button
-                        onClick={item.onDone}
+                        onClick={() => openPayConfirm(item)}
                         className="w-9 h-9 shrink-0 rounded-full border border-white/[0.16] text-accent hover:bg-accent hover:text-on-accent hover:border-accent flex items-center justify-center transition-colors cursor-pointer"
                         aria-label={item.doneLabel}
                         title={item.doneLabel}
@@ -1818,6 +1951,96 @@ export default function DashboardPage() {
 
         </section>
       </div>
+
+      {/* Baixa: confirma data e valor antes de lançar */}
+      <Modal
+        isOpen={!!payConfirm}
+        onClose={() => !paySaving && setPayConfirm(null)}
+        title={payConfirm?.receive ? 'Confirmar recebimento' : 'Confirmar pagamento'}
+      >
+        {payConfirm && (() => {
+          const due = payConfirm.date as string;
+          const [dy, dm, dd] = due.split('-');
+          const verb = payConfirm.receive ? 'recebido' : 'pago';
+          const field = 'w-full h-11 bg-white/[0.04] border border-white/[0.10] rounded-xl px-4 text-sm text-foreground focus:outline-none focus:border-accent/60 focus:ring-2 focus:ring-accent/20 transition-all';
+          const chip = (active: boolean) =>
+            `h-8 px-3 rounded-full text-xs font-semibold border transition-colors cursor-pointer ${active ? 'bg-accent text-on-accent border-accent' : 'border-white/[0.16] text-text-secondary hover:text-foreground'}`;
+          return (
+            <form
+              className="flex flex-col gap-5"
+              onSubmit={e => { e.preventDefault(); submitPayConfirm(); }}
+            >
+              <div className="rounded-[16px] bg-white/[0.04] px-4 py-3 flex items-center gap-3">
+                <div className="flex-1 min-w-0">
+                  <div className="font-semibold truncate">{payConfirm.name}</div>
+                  <div className="text-xs text-text-secondary">{payConfirm.kind} · vencimento {dd}/{dm}/{dy}</div>
+                </div>
+                <span className={`font-semibold whitespace-nowrap ${payConfirm.receive ? 'text-accent' : ''}`}>{brl(payConfirm.amount)}</span>
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <label htmlFor="pay-date" className="tag-mono">Data em que foi {verb}</label>
+                <input
+                  id="pay-date"
+                  type="date"
+                  value={payDateValue}
+                  max={todayStr}
+                  onChange={e => setPayDateValue(e.target.value)}
+                  className={field}
+                  required
+                />
+                <div className="flex flex-wrap gap-2">
+                  {due <= todayStr && (
+                    <button type="button" className={chip(payDateValue === due)} onClick={() => setPayDateValue(due)}>
+                      No vencimento ({dd}/{dm})
+                    </button>
+                  )}
+                  <button type="button" className={chip(payDateValue === todayStr)} onClick={() => setPayDateValue(todayStr)}>
+                    Hoje
+                  </button>
+                </div>
+                {payDateValue > todayStr && <p className="text-xs text-danger">A data não pode ser no futuro.</p>}
+              </div>
+
+              <div className="flex flex-col gap-2">
+                <label htmlFor="pay-amount" className="tag-mono">Valor {verb}</label>
+                <div className="relative">
+                  <span className="absolute left-4 top-1/2 -translate-y-1/2 text-sm text-text-secondary">R$</span>
+                  <input
+                    id="pay-amount"
+                    type="text"
+                    inputMode="decimal"
+                    value={payAmountValue}
+                    onChange={e => setPayAmountValue(e.target.value)}
+                    className={`${field} pl-11`}
+                    required
+                  />
+                </div>
+                {!(payAmountNumber > 0) && <p className="text-xs text-danger">Informe um valor maior que zero.</p>}
+                {payAmountNumber > 0 && Math.abs(payAmountNumber - payConfirm.amount) >= 0.01 && (
+                  <p className="text-xs text-text-secondary">
+                    Diferente do previsto ({brl(payConfirm.amount)}). Vai ser lançado {brl(payAmountNumber)}.
+                  </p>
+                )}
+              </div>
+
+              <div className="flex gap-3">
+                <button type="button" onClick={() => setPayConfirm(null)} disabled={paySaving} className="flex-1 btn-secondary">
+                  Cancelar
+                </button>
+                <button
+                  type="submit"
+                  disabled={!payFormValid || paySaving}
+                  className="flex-1 btn-primary inline-flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {paySaving ? <RefreshCcw className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" strokeWidth={2.4} />}
+                  {payConfirm.receive ? 'Recebido' : 'Pago'}
+                </button>
+              </div>
+            </form>
+          );
+        })()}
+      </Modal>
     </SidebarLayout>
   );
 }

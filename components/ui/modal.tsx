@@ -19,10 +19,14 @@ export default function Modal({ isOpen, onClose, title, children, maxWidth = 'ma
     } else {
       document.body.style.overflow = 'unset';
     }
+    // Esc fecha a janela
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    if (isOpen) window.addEventListener('keydown', onKey);
     return () => {
       document.body.style.overflow = 'unset';
+      window.removeEventListener('keydown', onKey);
     };
-  }, [isOpen]);
+  }, [isOpen, onClose]);
 
   return (
     <AnimatePresence>
