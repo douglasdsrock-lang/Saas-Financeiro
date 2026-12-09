@@ -214,3 +214,8 @@ h1, h2, h3, h4, h5, h6 {
   transform: scale(1);
 }
 
+
+[data-theme="light"] .checkbox-custom:not(:checked) {
+  background-color: rgba(255, 255, 255, 0.85);
+  border-color: rgba(22, 24, 26, 0.28);
+}

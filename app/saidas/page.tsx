@@ -5,11 +5,16 @@ import { supabase } from '@/lib/supabase';
 import { handleSupabaseError, formatDate, cn } from '@/lib/utils';
 import { Card } from '@/components/ui/card';
 import Modal from '@/components/ui/modal';
-import { Plus, Edit2, Trash2, Search, Filter, Calendar as CalendarIcon, AlertCircle, RefreshCcw, CreditCard, Upload, Check, AlertTriangle, Info, TrendingDown } from 'lucide-react';
+import { Plus, Edit2, Trash2, Search, Filter, Calendar as CalendarIcon, AlertCircle, RefreshCcw, CreditCard, Upload, Check, AlertTriangle, Info, TrendingDown, Wallet, ChevronLeft, ChevronRight } from 'lucide-react';
+import Link from 'next/link';
 import { useForm } from 'react-hook-form';
 import { format, startOfMonth, endOfMonth } from 'date-fns';
 import { getBillCycle, splitIntoInstallments, installmentDate } from '@/lib/finance';
 import SidebarLayout from '@/components/sidebar-layout';
+
+// Mesma paleta categórica do dashboard (validada no fundo escuro); vermelho fica reservado para alerta
+const CAT_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef'];
+const CAT_OTHER = '#5D6168';
 
 export default function SaidasPage() {
   const [data, setData] = useState<any[]>([]);
@@ -622,15 +627,91 @@ export default function SaidasPage() {
       };
     });
 
+  const brl = (n: number, decimals = 2) =>
+    `R$ ${Number(n || 0).toLocaleString('pt-BR', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
+
+  // ---------- Dados derivados da lista filtrada ----------
+  const isCardTab = activeTab === 'credit_card';
+  const paidTotal = data.filter(i => i.status !== 'pending').reduce((s, i) => s + Number(i.amount), 0);
+  const pendingItems = data.filter(i => i.status === 'pending');
+  const pendingTotal = pendingItems.reduce((s, i) => s + Number(i.amount), 0);
+  const biggest = data.reduce((m: any, i) => (!m || Number(i.amount) > Number(m.amount) ? i : m), null as any);
+  const installmentsCount = data.filter(i => /\(\d+\/\d+\)\s*$/.test(i.description || '')).length;
+
+  // Cor fixa por categoria (ordem do cadastro), para a mesma categoria ter sempre a mesma cor
+  const catColor = (name?: string) => {
+    const idx = categories.findIndex(c => c.name === name);
+    return idx >= 0 && idx < CAT_COLORS.length ? CAT_COLORS[idx] : CAT_OTHER;
+  };
+  const groupBy = (keyFn: (i: any) => string) => {
+    const map: Record<string, number> = {};
+    data.forEach(i => { const k = keyFn(i); map[k] = (map[k] || 0) + Number(i.amount); });
+    return Object.entries(map).map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value);
+  };
+  const byCategory = groupBy(i => i.categories?.name || 'Sem categoria');
+  const byPerson = groupBy(i => i.people?.name || 'Sem responsável');
+  const maxCat = Math.max(1, ...byCategory.map(c => c.value));
+  const maxPerson = Math.max(1, ...byPerson.map(c => c.value));
+
+  const selectedCard = isCardTab && filters.credit_card_id ? creditCards.find(cc => cc.id === filters.credit_card_id) : null;
+  const cycle = selectedCard ? getCardCycle(selectedCard, referenceMonth || format(new Date(), 'yyyy-MM')) : null;
+  const refDate = (() => {
+    const [y, m] = (referenceMonth || format(new Date(), 'yyyy-MM')).split('-').map(Number);
+    return new Date(y || new Date().getFullYear(), (m || new Date().getMonth() + 1) - 1, 1);
+  })();
+  const refLabel = refDate.toLocaleString('pt-BR', { month: 'long', year: 'numeric' });
+  const shiftRefMonth = (delta: number) => {
+    const d = new Date(refDate.getFullYear(), refDate.getMonth() + delta, 1);
+    setReferenceMonth(format(d, 'yyyy-MM'));
+  };
+  const cardUsedPct = selectedCard && Number(selectedCard.limit_amount) > 0
+    ? Math.min(100, Math.round((total / Number(selectedCard.limit_amount)) * 100))
+    : null;
+
+  const fieldClass = 'h-10 bg-white/[0.04] border border-white/[0.10] rounded-full px-4 text-sm text-foreground focus:outline-none focus:border-accent/60 focus:ring-2 focus:ring-accent/20 transition-all cursor-pointer';
+  const optionClass = 'bg-[#0c0c10] text-white';
+
+  const toggleSelect = (id: string, checked: boolean) =>
+    setSelectedExpenseIds(prev => (checked ? [...prev, id] : prev.filter(x => x !== id)));
+
+  const StatusPill = ({ pending }: { pending: boolean }) => (
+    <span className={cn(
+      'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap',
+      pending ? 'bg-amber-500/[0.12] text-amber-500' : 'bg-accent/[0.14] text-accent'
+    )}>
+      <span className={cn('w-1.5 h-1.5 rounded-full', pending ? 'bg-amber-500' : 'bg-accent')} />
+      {pending ? 'Pendente' : 'Pago'}
+    </span>
+  );
+
+  const CategoryPill = ({ name }: { name?: string }) => (
+    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.05] text-[12px] font-medium whitespace-nowrap max-w-[180px]">
+      <span className="w-2 h-2 rounded-[3px] shrink-0" style={{ backgroundColor: catColor(name) }} />
+      <span className="truncate">{name || 'Sem categoria'}</span>
+    </span>
+  );
+
   return (
     <SidebarLayout>
-      <div className="space-y-8">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <h1 className="text-3xl font-bold">Saídas</h1>
-            <p className="text-text-secondary">Gestão de gastos, despesas e pagamentos</p>
+      <div className="flex flex-col gap-4">
+        {/* Cabeçalho */}
+        <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-4">
+          <div className="flex flex-col gap-2 min-w-0">
+            <span className="self-start inline-flex items-center gap-2 font-mono text-xs uppercase text-text-secondary border border-white/[0.16] rounded-full px-3 py-1">
+              <span className="w-[7px] h-[7px] bg-danger rounded-[2px]" />
+              Saídas
+            </span>
+            <h1 className="font-display font-semibold text-[30px] sm:text-[40px] leading-[1.04]">
+              {data.length === 0 && !loading ? 'Nenhum gasto no período.' : (
+                <>
+                  <span className="font-extrabold">{brl(total, 0)}</span>
+                  {selectedCard ? ` na fatura ${selectedCard.name}.` : isCardTab ? ' no cartão.' : ' em outros gastos.'}
+                </>
+              )}
+            </h1>
+            <p className="text-text-secondary text-sm">Gestão de gastos, despesas e pagamentos</p>
           </div>
-          <div className="flex gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               onClick={() => {
                 setImportStep('upload');
@@ -638,171 +719,209 @@ export default function SaidasPage() {
                 setImportError(null);
                 setIsImportModalOpen(true);
               }}
-              className="btn-secondary flex items-center gap-2"
+              className="btn-secondary !py-0 h-11 inline-flex items-center gap-2 text-sm"
             >
               <Upload className="w-4 h-4" /> Importar OFX / Fatura PDF
             </button>
-            <button 
+            <button
               onClick={() => { setEditingItem(null); reset(); setIsModalOpen(true); }}
-              className="btn-primary flex items-center gap-2"
+              className="btn-primary !py-0 h-11 inline-flex items-center gap-1.5 text-sm"
             >
-              <Plus className="w-4 h-4" /> Nova Saída
+              <Plus className="w-4 h-4" /> Nova saída
             </button>
           </div>
-        </div>
+        </header>
 
-        <div className="flex border-b border-border gap-6">
-          <button
-            onClick={() => setActiveTab('credit_card')}
-            className={`pb-4 text-sm font-medium transition-colors relative ${activeTab === 'credit_card' ? 'text-accent font-semibold' : 'text-text-secondary hover:text-text'}`}
-          >
-            Cartão de Crédito
-            {activeTab === 'credit_card' && (
-              <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-accent" />
-            )}
-          </button>
-          <button
-            onClick={() => setActiveTab('other')}
-            className={`pb-4 text-sm font-medium transition-colors relative ${activeTab === 'other' ? 'text-accent font-semibold' : 'text-text-secondary hover:text-text'}`}
-          >
-            Outros Gastos
-            {activeTab === 'other' && (
-              <div className="absolute bottom-0 left-0 right-0 h-0.5 bg-accent" />
-            )}
-          </button>
+        {/* Abas */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="inline-flex glass rounded-full p-1">
+            {([['credit_card', 'Cartão de crédito', CreditCard], ['other', 'Outros gastos', Wallet]] as const).map(([key, label, Icon]) => (
+              <button
+                key={key}
+                onClick={() => setActiveTab(key)}
+                className={cn(
+                  'h-9 px-4 rounded-full text-sm font-medium inline-flex items-center gap-2 transition-colors cursor-pointer',
+                  activeTab === key ? 'bg-accent text-on-accent font-semibold' : 'text-text-secondary hover:text-foreground'
+                )}
+              >
+                <Icon className="w-4 h-4" /> {label}
+              </button>
+            ))}
+          </div>
+
+          {isCardTab && creditCards.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => setFilters({ ...filters, credit_card_id: '' })}
+                className={cn(
+                  'h-9 px-4 rounded-full text-sm border transition-colors cursor-pointer',
+                  !filters.credit_card_id ? 'border-foreground/60 text-foreground font-semibold' : 'border-white/[0.12] text-text-secondary hover:text-foreground'
+                )}
+              >
+                Todos os cartões
+              </button>
+              {creditCards.map((cc, idx) => (
+                <button
+                  key={cc.id}
+                  onClick={() => setFilters({ ...filters, credit_card_id: cc.id })}
+                  className={cn(
+                    'h-9 px-4 rounded-full text-sm border inline-flex items-center gap-2 transition-colors cursor-pointer',
+                    filters.credit_card_id === cc.id ? 'border-foreground/60 text-foreground font-semibold bg-white/[0.05]' : 'border-white/[0.12] text-text-secondary hover:text-foreground'
+                  )}
+                >
+                  <span className="w-2 h-2 rounded-[3px]" style={{ backgroundColor: CAT_COLORS[idx % CAT_COLORS.length] }} />
+                  {cc.name}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {error && (
-          <div className="bg-red-500/10 border border-red-500/20 p-4 rounded-xl flex items-center gap-3 text-red-500">
+          <div className="bg-danger/10 border border-danger/20 p-4 rounded-[18px] flex items-center gap-3 text-danger">
             <AlertCircle className="w-5 h-5" />
             <div className="flex-1 text-sm">
               <p className="font-bold">Erro ao carregar dados</p>
               <p>{error}</p>
             </div>
-            <button onClick={() => fetchData()} className="p-2 hover:bg-red-500/10 rounded-lg transition-colors">
+            <button onClick={() => fetchData()} className="p-2 hover:bg-danger/10 rounded-full transition-colors cursor-pointer">
               <RefreshCcw className="w-4 h-4" />
             </button>
           </div>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
-          <div className="lg:col-span-3 space-y-6">
-            <div className="backdrop-blur-xl bg-panel/30 border border-white/[0.04] p-4 rounded-3xl shadow-[0_8px_32px_0_rgba(0,0,0,0.37)] flex flex-wrap gap-4 items-center">
-              {activeTab === 'other' ? (
-                <>
-                  <div className="flex items-center gap-2">
-                    <input 
-                      type="date" 
-                      value={filters.startDate}
-                      onChange={(e) => setFilters({...filters, startDate: e.target.value})}
-                      onClick={(e) => e.currentTarget.showPicker()}
-                      className="bg-panel/30 border border-white/[0.04] rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-accent/40 transition-all cursor-pointer"
-                    />
-                    <span className="text-text-secondary text-sm font-semibold">até</span>
-                    <input 
-                      type="date" 
-                      value={filters.endDate}
-                      onChange={(e) => setFilters({...filters, endDate: e.target.value})}
-                      onClick={(e) => e.currentTarget.showPicker()}
-                      className="bg-panel/30 border border-white/[0.04] rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-accent/40 transition-all cursor-pointer"
-                    />
+        {/* Fatura do cartão escolhido */}
+        {selectedCard && cycle && (
+          <section className="card !p-5 grid grid-cols-1 md:grid-cols-[minmax(0,1.2fr)_repeat(3,minmax(0,1fr))] gap-5 items-center">
+            <div className="flex items-center gap-4 min-w-0">
+              <div className="w-12 h-12 rounded-[14px] bg-accent text-on-accent flex items-center justify-center shrink-0">
+                <CreditCard className="w-6 h-6" />
+              </div>
+              <div className="min-w-0">
+                <h2 className="font-semibold text-xl truncate">{selectedCard.name}</h2>
+                <div className="flex items-center gap-1 mt-1">
+                  <button onClick={() => shiftRefMonth(-1)} className="w-7 h-7 rounded-full hover:bg-white/[0.06] flex items-center justify-center text-text-secondary hover:text-foreground cursor-pointer" aria-label="Fatura anterior">
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span className="text-sm text-text-secondary min-w-[120px] text-center">Fatura de {refLabel}</span>
+                  <button onClick={() => shiftRefMonth(1)} className="w-7 h-7 rounded-full hover:bg-white/[0.06] flex items-center justify-center text-text-secondary hover:text-foreground cursor-pointer" aria-label="Próxima fatura">
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div>
+              <div className="tag-mono !text-[10px]">Período de compras</div>
+              <div className="text-sm font-medium mt-1">{formatDate(cycle.start)} a {formatDate(cycle.end)}</div>
+            </div>
+            <div>
+              <div className="tag-mono !text-[10px]">Vencimento</div>
+              <div className="text-sm font-semibold mt-1">{formatDate(cycle.due)}</div>
+            </div>
+            <div>
+              <div className="tag-mono !text-[10px]">Total da fatura</div>
+              <div className="font-display font-semibold text-2xl text-danger mt-0.5">{brl(total)}</div>
+              {cardUsedPct !== null && (
+                <div className="mt-1.5">
+                  <div className="h-1.5 rounded-full bg-white/[0.07]">
+                    <div className={cn('h-full rounded-full', cardUsedPct >= 90 ? 'bg-danger' : 'bg-accent')} style={{ width: `${cardUsedPct}%` }} />
                   </div>
-                </>
-              ) : (
-                <>
-                  <select 
-                    value={filters.credit_card_id}
-                    onChange={(e) => setFilters({...filters, credit_card_id: e.target.value})}
-                    className="bg-panel/30 border border-white/[0.04] rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-accent/40 transition-all cursor-pointer min-w-[180px]"
-                  >
-                    <option value="" className="bg-[#0c0c10] text-white">Todos os Cartões</option>
-                    {creditCards.map(cc => <option key={cc.id} value={cc.id} className="bg-[#0c0c10] text-white">{cc.name}</option>)}
-                  </select>
+                  <div className="text-[11px] text-text-secondary mt-1">{cardUsedPct}% de {brl(Number(selectedCard.limit_amount), 0)} do limite</div>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
 
-                  {filters.credit_card_id ? (
-                    <div className="relative group">
-                      <div 
-                        onClick={() => refMonthRef.current?.showPicker()}
-                        className="flex items-center justify-center w-10 h-10 rounded-xl border border-white/[0.04] text-text-secondary hover:border-accent/40 hover:text-white bg-panel/30 transition-all cursor-pointer"
-                      >
-                        <CalendarIcon className="w-5 h-5" />
-                        <input 
-                          ref={refMonthRef}
-                          type="month" 
-                          value={referenceMonth}
-                          onChange={(e) => setReferenceMonth(e.target.value)}
-                          onClick={(e) => e.stopPropagation()} // Prevent double trigger
-                          className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
-                          title="Mês de Referência da Fatura"
-                        />
-                      </div>
-                      {referenceMonth && (
-                        <div className="absolute -top-2 -right-2 bg-accent text-on-accent text-[8px] font-bold px-1.5 py-0.5 rounded-full uppercase">
-                          {referenceMonth.split('-')[1]}
-                        </div>
-                      )}
-                    </div>
-                  ) : (
-                    <div className="flex items-center gap-2">
-                      <input 
-                        type="date" 
-                        value={filters.startDate}
-                        onChange={(e) => setFilters({...filters, startDate: e.target.value})}
-                        onClick={(e) => e.currentTarget.showPicker()}
-                        className="bg-panel/30 border border-white/[0.04] rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-accent/40 transition-all cursor-pointer"
-                        title="Data Início"
-                      />
-                      <span className="text-text-secondary text-sm font-semibold">até</span>
-                      <input 
-                        type="date" 
-                        value={filters.endDate}
-                        onChange={(e) => setFilters({...filters, endDate: e.target.value})}
-                        onClick={(e) => e.currentTarget.showPicker()}
-                        className="bg-panel/30 border border-white/[0.04] rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-accent/40 transition-all cursor-pointer"
-                        title="Data Fim"
-                      />
-                    </div>
-                  )}
-                </>
+        {/* Números do período */}
+        <section className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+          <div className="card !p-5 flex flex-col gap-2">
+            <span className="tag-mono flex items-center gap-2"><TrendingDown className="w-3.5 h-3.5 text-danger" />Total</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{brl(total)}</span>
+            <span className="text-xs text-text-secondary">{data.length} {data.length === 1 ? 'lançamento' : 'lançamentos'}{installmentsCount > 0 ? ` · ${installmentsCount} parcela${installmentsCount > 1 ? 's' : ''}` : ''}</span>
+          </div>
+          <div className="card !p-5 flex flex-col gap-2">
+            <span className="tag-mono flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-accent" />Pago</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{brl(paidTotal)}</span>
+            <div className="h-1.5 rounded-full bg-white/[0.07]">
+              <div className="h-full rounded-full bg-accent" style={{ width: `${total > 0 ? (paidTotal / total) * 100 : 0}%` }} />
+            </div>
+          </div>
+          <div className="card !p-5 flex flex-col gap-2">
+            <span className="tag-mono flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-amber-500" />Pendente</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{brl(pendingTotal)}</span>
+            <span className="text-xs text-text-secondary">
+              {pendingItems.length > 0 ? `${pendingItems.length} a confirmar` : 'Nada pendente'}
+            </span>
+          </div>
+          <div className="card !p-5 flex flex-col gap-2 min-w-0">
+            <span className="tag-mono">Maior gasto</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{biggest ? brl(Number(biggest.amount)) : '—'}</span>
+            <span className="text-xs text-text-secondary truncate">{biggest ? biggest.description : 'Sem lançamentos'}</span>
+          </div>
+        </section>
+
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+          <div className="xl:col-span-9 flex flex-col gap-4 min-w-0">
+            {/* Filtros */}
+            <div className="card !p-3 flex flex-wrap gap-2.5 items-center">
+              {(!isCardTab || !filters.credit_card_id) && (
+                <div className="flex items-center gap-2 w-full sm:w-auto">
+                  <input
+                    type="date"
+                    value={filters.startDate}
+                    onChange={(e) => setFilters({ ...filters, startDate: e.target.value })}
+                    onClick={(e) => e.currentTarget.showPicker()}
+                    className={cn(fieldClass, 'flex-1 min-w-0 sm:flex-none px-3')}
+                    title="Data início"
+                  />
+                  <span className="text-text-secondary text-sm">até</span>
+                  <input
+                    type="date"
+                    value={filters.endDate}
+                    onChange={(e) => setFilters({ ...filters, endDate: e.target.value })}
+                    onClick={(e) => e.currentTarget.showPicker()}
+                    className={cn(fieldClass, 'flex-1 min-w-0 sm:flex-none px-3')}
+                    title="Data fim"
+                  />
+                </div>
               )}
 
               <div className="flex-1 min-w-[200px] relative">
-                <input 
+                <Search className="w-4 h-4 absolute left-4 top-1/2 -translate-y-1/2 text-text-secondary pointer-events-none" />
+                <input
                   type="text"
                   placeholder="Pesquisar descrição..."
                   value={filters.search}
-                  onChange={(e) => setFilters({...filters, search: e.target.value})}
-                  className="bg-panel/30 border border-white/[0.04] rounded-xl pl-10 pr-4 h-10 text-sm text-white placeholder:text-neutral-600 focus:outline-none focus:border-accent/40 transition-all w-full"
+                  onChange={(e) => setFilters({ ...filters, search: e.target.value })}
+                  className={cn(fieldClass, 'w-full pl-10 cursor-text placeholder:text-muted')}
                 />
-                <div className="absolute left-3 top-1/2 -translate-y-1/2 text-text-secondary pointer-events-none">
-                  <Search className="w-4 h-4" />
-                </div>
               </div>
 
-              <select 
+              <select
                 value={filters.category}
-                onChange={(e) => setFilters({...filters, category: e.target.value})}
-                className="bg-panel/30 border border-white/[0.04] rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-accent/40 transition-all cursor-pointer min-w-[150px]"
+                onChange={(e) => setFilters({ ...filters, category: e.target.value })}
+                className={cn(fieldClass, 'min-w-[160px]')}
               >
-                <option value="" className="bg-[#0c0c10] text-white">Todas Categorias</option>
-                {categories.map(c => <option key={c.id} value={c.id} className="bg-[#0c0c10] text-white">{c.name}</option>)}
+                <option value="" className={optionClass}>Todas as categorias</option>
+                {categories.map(c => <option key={c.id} value={c.id} className={optionClass}>{c.name}</option>)}
               </select>
 
-              {activeTab === 'other' && (
-                <select 
+              {!isCardTab && (
+                <select
                   value={filters.payment_method}
-                  onChange={(e) => setFilters({...filters, payment_method: e.target.value})}
-                  className="bg-panel/30 border border-white/[0.04] rounded-xl px-3 py-2 text-sm text-white focus:outline-none focus:border-accent/40 transition-all cursor-pointer min-w-[140px]"
+                  onChange={(e) => setFilters({ ...filters, payment_method: e.target.value })}
+                  className={cn(fieldClass, 'min-w-[150px]')}
                 >
-                  <option value="" className="bg-[#0c0c10] text-white">Todos Métodos</option>
-                  <option value="Dinheiro" className="bg-[#0c0c10] text-white">Dinheiro</option>
-                  <option value="Pix" className="bg-[#0c0c10] text-white">Pix</option>
-                  <option value="Cartão de Débito" className="bg-[#0c0c10] text-white">Cartão de Débito</option>
-                  <option value="Boleto" className="bg-[#0c0c10] text-white">Boleto</option>
+                  <option value="" className={optionClass}>Todos os métodos</option>
+                  <option value="Dinheiro" className={optionClass}>Dinheiro</option>
+                  <option value="Pix" className={optionClass}>Pix</option>
+                  <option value="Cartão de Débito" className={optionClass}>Cartão de Débito</option>
+                  <option value="Boleto" className={optionClass}>Boleto</option>
                 </select>
               )}
 
-              <button 
+              <button
                 onClick={() => {
                   setFilters({
                     startDate: format(new Date(new Date().getFullYear(), new Date().getMonth(), 1), 'yyyy-MM-dd'),
@@ -814,97 +933,34 @@ export default function SaidasPage() {
                   });
                   setReferenceMonth(format(new Date(), 'yyyy-MM'));
                 }}
-                className="text-xs text-text-secondary hover:text-accent font-semibold transition-colors cursor-pointer"
+                className="h-10 px-3 text-sm text-text-secondary hover:text-foreground font-medium transition-colors cursor-pointer"
               >
                 Limpar
               </button>
-
-              <div className="w-full md:w-auto text-center md:ml-auto text-red-500 font-black px-4 py-2 bg-red-500/10 border border-red-500/10 rounded-2xl font-display text-sm tracking-wide shadow-[0_0_15px_-3px_rgba(239,68,68,0.1)]">
-                Total: R$ {total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-              </div>
             </div>
 
-            {activeTab === 'credit_card' && filters.credit_card_id && (() => {
-              const card = creditCards.find(cc => cc.id === filters.credit_card_id);
-              if (!card) return null;
-              
-              const safeRefMonth = referenceMonth || format(new Date(), 'yyyy-MM');
-              const cycle = getCardCycle(card, safeRefMonth);
-              const startFormatted = formatDate(cycle.start);
-              const endFormatted = formatDate(cycle.end);
-              const dueFormatted = formatDate(cycle.due);
-              
-              let yearStr = String(new Date().getFullYear());
-              let monthStr = String(new Date().getMonth() + 1);
-              if (safeRefMonth && safeRefMonth.includes('-')) {
-                const parts = safeRefMonth.split('-');
-                yearStr = parts[0];
-                monthStr = parts[1];
-              }
-              
-              const yearNum = Number(yearStr) || new Date().getFullYear();
-              const monthNum = Number(monthStr) || (new Date().getMonth() + 1);
-              
-              let capitalizedMonth = '';
-              try {
-                const monthName = new Date(yearNum, monthNum - 1, 1).toLocaleString('pt-BR', { month: 'long' });
-                capitalizedMonth = monthName.charAt(0).toUpperCase() + monthName.slice(1);
-              } catch (e) {
-                capitalizedMonth = 'Mês';
-              }
-              const refText = `${capitalizedMonth} de ${yearNum}`;
-              
-              return (
-                <div className="bg-neutral-900/40 border border-border/80 backdrop-blur-md p-5 rounded-2xl flex flex-col md:flex-row md:items-center justify-between gap-6 shadow-lg">
-                  <div className="flex items-center gap-4">
-                    <div className="p-3 bg-accent/10 text-accent rounded-xl">
-                      <CreditCard className="w-6 h-6" />
-                    </div>
-                    <div>
-                      <h3 className="font-semibold text-text text-base">{card.name}</h3>
-                      <p className="text-sm text-text-secondary">Fatura com referência em {refText}</p>
-                    </div>
-                  </div>
-                  
-                  <div className="grid grid-cols-2 md:flex md:items-center gap-6 text-sm">
-                    <div>
-                      <p className="text-text-secondary text-[11px] uppercase tracking-wider font-bold">Período de Compras</p>
-                      <p className="font-medium text-text mt-0.5">{startFormatted} a {endFormatted}</p>
-                    </div>
-                    <div>
-                      <p className="text-text-secondary text-[11px] uppercase tracking-wider font-bold">Vencimento da Fatura</p>
-                      <p className="font-semibold text-accent mt-0.5">{dueFormatted}</p>
-                    </div>
-                    <div className="border-t border-border pt-4 md:border-t-0 md:pt-0 md:border-l md:pl-6">
-                      <p className="text-text-secondary text-[11px] uppercase tracking-wider font-bold">Total da Fatura</p>
-                      <p className="font-black text-red-500 text-lg mt-0.5">R$ {total.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</p>
-                    </div>
-                  </div>
-                </div>
-              );
-            })()}
-
-            <Card className="relative overflow-hidden">
+            {/* Lista */}
+            <div className="card !p-0 relative overflow-hidden">
               {loading && data.length > 0 && (
                 <div className="absolute top-0 left-0 right-0 h-[2px] bg-accent/20 overflow-hidden z-20">
                   <div className="h-full bg-accent animate-pulse w-full" />
                 </div>
               )}
-              
+
               {loading && data.length === 0 ? (
-                <div className="py-12 flex flex-col items-center justify-center gap-3 text-text-secondary">
+                <div className="py-16 flex flex-col items-center justify-center gap-3 text-text-secondary">
                   <RefreshCcw className="w-6 h-6 text-accent animate-spin" />
                   <p className="font-medium text-sm">Carregando despesas...</p>
                 </div>
               ) : data.length === 0 ? (
-                <div className="py-12 text-center text-text-secondary">Nenhum registro encontrado.</div>
+                <div className="py-16 text-center text-text-secondary text-sm">Nenhum registro encontrado.</div>
               ) : (
                 <>
-                  {/* Desktop View */}
+                  {/* Desktop */}
                   <div className="hidden md:block overflow-x-auto relative">
                     {loading && (
-                      <div className="absolute inset-0 bg-background/25 backdrop-blur-[1px] flex items-center justify-center z-10 transition-all duration-300">
-                        <div className="bg-panel/85 backdrop-blur-md border border-white/[0.04] p-3 rounded-2xl shadow-xl flex items-center gap-2">
+                      <div className="absolute inset-0 bg-background/25 backdrop-blur-[1px] flex items-center justify-center z-10">
+                        <div className="glass p-3 rounded-full flex items-center gap-2 px-4">
                           <RefreshCcw className="w-4 h-4 text-accent animate-spin" />
                           <span className="text-xs text-text-secondary font-medium">Atualizando...</span>
                         </div>
@@ -912,171 +968,132 @@ export default function SaidasPage() {
                     )}
                     <table className="w-full text-left">
                       <thead>
-                        <tr className="border-b border-white/[0.04] text-sm text-text-secondary">
-                          <th className="pb-4 w-10">
-                            <input 
+                        <tr className="border-b border-white/[0.08]">
+                          <th className="pl-5 py-3.5 w-10">
+                            <input
                               type="checkbox"
                               checked={data.length > 0 && selectedExpenseIds.length === data.length}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setSelectedExpenseIds(data.map(item => item.id));
-                                } else {
-                                  setSelectedExpenseIds([]);
-                                }
-                              }}
+                              onChange={(e) => setSelectedExpenseIds(e.target.checked ? data.map(item => item.id) : [])}
                               className="checkbox-custom"
+                              aria-label="Selecionar todos"
                             />
                           </th>
-                          <th className="pb-4 font-medium">Data</th>
-                          <th className="pb-4 font-medium">Descrição</th>
-                          <th className="pb-4 font-medium">Categoria</th>
-                          <th className="pb-4 font-medium">Método</th>
-                          <th className="pb-4 font-medium">Status</th>
-                          <th className="pb-4 font-medium">Valor</th>
-                          <th className="pb-4 font-medium text-right">Ações</th>
+                          {['Data', 'Descrição', 'Categoria', 'Método', 'Responsável', 'Status'].map(h => (
+                            <th key={h} className="py-3.5 pr-4 tag-mono !text-[11px] font-normal">{h}</th>
+                          ))}
+                          <th className="py-3.5 pr-4 tag-mono !text-[11px] font-normal text-right">Valor</th>
+                          <th className="py-3.5 pr-5 tag-mono !text-[11px] font-normal text-right">Ações</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-white/[0.04]">
-                        {data.map((item) => (
-                          <tr key={item.id} className="group hover:bg-white/[0.01] transition-colors">
-                            <td className="py-4">
-                              <input 
-                                type="checkbox"
-                                checked={selectedExpenseIds.includes(item.id)}
-                                onChange={(e) => {
-                                  if (e.target.checked) {
-                                    setSelectedExpenseIds(prev => [...prev, item.id]);
-                                  } else {
-                                    setSelectedExpenseIds(prev => prev.filter(id => id !== item.id));
-                                  }
-                                }}
-                                className="checkbox-custom"
-                              />
-                            </td>
-                            <td className="py-4 text-sm text-text-secondary whitespace-nowrap">
-                              {formatDate(item.date)}
-                            </td>
-                            <td className="py-4 font-medium text-white">
-                              <div className="flex items-center gap-2">
-                                {item.description}
-                                {item.is_fixed && <span className="text-[8px] bg-white/[0.04] text-text-secondary border border-white/[0.04] px-1.5 py-0.5 rounded font-black uppercase tracking-wider">Fixo</span>}
-                              </div>
-                            </td>
-                            <td className="py-4 text-sm">
-                              <span className="px-2.5 py-1 rounded-full bg-red-500/10 border border-red-500/10 text-red-400 text-[10px] uppercase font-bold tracking-wider">
-                                {item.categories?.name}
-                              </span>
-                            </td>
-                            <td className="py-4 text-sm text-text-secondary whitespace-nowrap">
-                              <div className="flex items-center gap-1.5">
-                                {item.payment_method === 'Cartão de Crédito' && <CreditCard className="w-3.5 h-3.5" />}
-                                {item.payment_method}
-                                {item.credit_cards?.name && <span className="text-[10px] text-accent">({item.credit_cards.name})</span>}
-                              </div>
-                            </td>
-                            <td className="py-4 text-sm">
-                              <span className={`px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider ${item.status === 'pending' ? 'bg-yellow-500/10 border border-yellow-500/10 text-yellow-500' : 'bg-accent/10 border border-accent/10 text-accent'}`}>
-                                {item.status === 'pending' ? 'Pendente' : 'Pago'}
-                              </span>
-                            </td>
-                            <td className="py-4 font-bold text-red-500">R$ {Number(item.amount).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</td>
-                            <td className="py-4 text-right">
-                              <div className="flex items-center justify-end gap-2 opacity-60 hover:opacity-100 transition-opacity">
-                                <button onClick={() => openEdit(item)} className="p-2 hover:bg-white/[0.05] rounded-xl text-text-secondary hover:text-white transition-colors cursor-pointer">
-                                  <Edit2 className="w-4 h-4" />
-                                </button>
-                                <button onClick={() => setDeleteConfirmId(item.id)} className="p-2 hover:bg-red-500/10 rounded-xl text-red-400 hover:text-red-500 transition-colors cursor-pointer">
-                                  <Trash2 className="w-4 h-4" />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
+                      <tbody>
+                        {data.map((item) => {
+                          const selected = selectedExpenseIds.includes(item.id);
+                          return (
+                            <tr
+                              key={item.id}
+                              className={cn(
+                                'group border-b border-white/[0.06] last:border-0 transition-colors',
+                                selected ? 'bg-accent/[0.06]' : 'hover:bg-white/[0.03]'
+                              )}
+                            >
+                              <td className="pl-5 py-3">
+                                <input
+                                  type="checkbox"
+                                  checked={selected}
+                                  onChange={(e) => toggleSelect(item.id, e.target.checked)}
+                                  className="checkbox-custom"
+                                  aria-label={`Selecionar ${item.description}`}
+                                />
+                              </td>
+                              <td className="py-3 pr-4 text-sm text-text-secondary whitespace-nowrap">{formatDate(item.date)}</td>
+                              <td className="py-3 pr-4">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="text-sm font-medium truncate max-w-[320px]">{item.description}</span>
+                                  {item.is_fixed && <span className="font-mono text-[10px] uppercase text-text-secondary border border-white/[0.14] px-1.5 py-0.5 rounded-full">Fixo</span>}
+                                </div>
+                              </td>
+                              <td className="py-3 pr-4"><CategoryPill name={item.categories?.name} /></td>
+                              <td className="py-3 pr-4 text-sm text-text-secondary whitespace-nowrap">
+                                <span className="inline-flex items-center gap-1.5">
+                                  {item.payment_method === 'Cartão de Crédito' && <CreditCard className="w-3.5 h-3.5" />}
+                                  {item.credit_cards?.name || item.payment_method}
+                                </span>
+                              </td>
+                              <td className="py-3 pr-4 text-sm text-text-secondary whitespace-nowrap">{item.people?.name || '—'}</td>
+                              <td className="py-3 pr-4"><StatusPill pending={item.status === 'pending'} /></td>
+                              <td className="py-3 pr-4 text-right text-sm font-semibold whitespace-nowrap">− {brl(Number(item.amount))}</td>
+                              <td className="py-3 pr-5">
+                                <div className="flex items-center justify-end gap-1 opacity-60 group-hover:opacity-100 transition-opacity">
+                                  {item.status === 'pending' && (
+                                    <button
+                                      onClick={() => handleConfirmExpensePayment(item.id)}
+                                      className="w-8 h-8 rounded-full hover:bg-accent hover:text-on-accent text-accent flex items-center justify-center transition-colors cursor-pointer"
+                                      title="Confirmar pagamento"
+                                      aria-label="Confirmar pagamento"
+                                    >
+                                      <Check className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                  <button onClick={() => openEdit(item)} className="w-8 h-8 rounded-full hover:bg-white/[0.08] text-text-secondary hover:text-foreground flex items-center justify-center transition-colors cursor-pointer" title="Editar" aria-label="Editar">
+                                    <Edit2 className="w-4 h-4" />
+                                  </button>
+                                  <button onClick={() => setDeleteConfirmId(item.id)} className="w-8 h-8 rounded-full hover:bg-danger/10 text-danger flex items-center justify-center transition-colors cursor-pointer" title="Excluir" aria-label="Excluir">
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
 
-                  {/* Mobile Card List View */}
-                  <div className="md:hidden space-y-4 relative">
+                  {/* Celular */}
+                  <div className="md:hidden flex flex-col relative">
                     {loading && (
-                      <div className="absolute inset-x-0 -top-2 flex items-center justify-center z-10 transition-all duration-300">
-                        <div className="bg-panel/90 backdrop-blur-md border border-white/[0.04] p-2.5 px-4 rounded-full shadow-xl flex items-center gap-2">
+                      <div className="absolute inset-x-0 top-2 flex items-center justify-center z-10">
+                        <div className="glass p-2.5 px-4 rounded-full flex items-center gap-2">
                           <RefreshCcw className="w-3.5 h-3.5 text-accent animate-spin" />
                           <span className="text-[11px] text-text-secondary font-medium">Atualizando...</span>
                         </div>
                       </div>
                     )}
                     {data.map((item) => (
-                      <div key={item.id} className="p-4 bg-[#12121a]/40 border border-white/[0.04] rounded-2xl flex flex-col gap-3 relative overflow-hidden transition-all duration-300 hover:border-red-500/10">
+                      <div key={item.id} className="p-4 border-b border-white/[0.06] last:border-0 flex flex-col gap-3">
                         <div className="flex items-start justify-between gap-3">
                           <div className="flex items-center gap-3 min-w-0 flex-1">
-                            <input 
+                            <input
                               type="checkbox"
                               checked={selectedExpenseIds.includes(item.id)}
-                              onChange={(e) => {
-                                if (e.target.checked) {
-                                  setSelectedExpenseIds(prev => [...prev, item.id]);
-                                } else {
-                                  setSelectedExpenseIds(prev => prev.filter(id => id !== item.id));
-                                }
-                              }}
+                              onChange={(e) => toggleSelect(item.id, e.target.checked)}
                               className="checkbox-custom shrink-0"
                             />
-                            <div className="w-9 h-9 bg-red-500/10 rounded-xl flex items-center justify-center text-red-500 shrink-0">
-                              <TrendingDown className="w-4.5 h-4.5" />
-                            </div>
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5">
-                                <p className="font-bold text-white text-sm truncate">{item.description}</p>
-                                {item.is_fixed && (
-                                  <span className="text-[7px] bg-white/[0.04] text-text-secondary border border-white/[0.04] px-1.5 py-0.5 rounded font-black uppercase tracking-wider">Fixo</span>
-                                )}
+                                <p className="font-semibold text-sm truncate">{item.description}</p>
+                                {item.is_fixed && <span className="font-mono text-[9px] uppercase text-text-secondary border border-white/[0.14] px-1.5 rounded-full">Fixo</span>}
                               </div>
-                              <p className="text-[10px] text-text-secondary mt-0.5">{formatDate(item.date)}</p>
+                              <p className="text-xs text-text-secondary mt-0.5">{formatDate(item.date)} · {item.credit_cards?.name || item.payment_method}</p>
                             </div>
                           </div>
-                          <div className="text-right flex flex-col items-end shrink-0">
-                            <p className="font-black text-red-500 text-sm whitespace-nowrap">R$ {Number(item.amount).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</p>
-                            <span className={`px-2 py-0.5 mt-1 rounded text-[8px] font-bold uppercase tracking-wider ${item.status === 'pending' ? 'bg-yellow-500/10 border border-yellow-500/10 text-yellow-500' : 'bg-accent/10 border border-accent/10 text-accent'}`}>
-                              {item.status === 'pending' ? 'Pendente' : 'Pago'}
-                            </span>
+                          <div className="text-right flex flex-col items-end gap-1 shrink-0">
+                            <p className="font-semibold text-sm whitespace-nowrap">− {brl(Number(item.amount))}</p>
+                            <StatusPill pending={item.status === 'pending'} />
                           </div>
                         </div>
-
-                        <div className="flex flex-wrap items-center justify-between pt-2.5 border-t border-white/[0.04] gap-2">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="px-2 py-0.5 rounded bg-red-500/10 border border-red-500/10 text-red-400 text-[9px] uppercase font-bold tracking-wider">
-                              {item.categories?.name}
-                            </span>
-                            <span className="text-[9px] text-text-secondary bg-white/[0.02] border border-white/[0.04] px-1.5 py-0.5 rounded-md flex items-center gap-1">
-                              {item.payment_method === 'Cartão de Crédito' && <CreditCard className="w-2.5 h-2.5 text-accent" />}
-                              <span>{item.payment_method}</span>
-                              {item.credit_cards?.name && <span className="text-accent font-semibold">({item.credit_cards.name})</span>}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center gap-1 ml-auto">
+                        <div className="flex items-center justify-between gap-2">
+                          <CategoryPill name={item.categories?.name} />
+                          <div className="flex items-center gap-1">
                             {item.status === 'pending' && (
-                              <button 
-                                onClick={() => handleConfirmExpensePayment(item.id)} 
-                                className="p-2 hover:bg-green-500/10 rounded-xl text-green-500"
-                                title="Confirmar Pagamento"
-                              >
+                              <button onClick={() => handleConfirmExpensePayment(item.id)} className="w-9 h-9 rounded-full text-accent hover:bg-accent hover:text-on-accent flex items-center justify-center cursor-pointer" title="Confirmar pagamento">
                                 <Check className="w-4 h-4" />
                               </button>
                             )}
-                            <button 
-                              onClick={() => openEdit(item)} 
-                              className="p-2 hover:bg-neutral-800 rounded-xl text-text-secondary hover:text-white"
-                              title="Editar"
-                            >
+                            <button onClick={() => openEdit(item)} className="w-9 h-9 rounded-full text-text-secondary hover:bg-white/[0.08] hover:text-foreground flex items-center justify-center cursor-pointer" title="Editar">
                               <Edit2 className="w-4 h-4" />
                             </button>
-                            <button 
-                              onClick={() => setDeleteConfirmId(item.id)} 
-                              className="p-2 hover:bg-red-500/10 rounded-xl text-red-500"
-                              title="Excluir"
-                            >
+                            <button onClick={() => setDeleteConfirmId(item.id)} className="w-9 h-9 rounded-full text-danger hover:bg-danger/10 flex items-center justify-center cursor-pointer" title="Excluir">
                               <Trash2 className="w-4 h-4" />
                             </button>
                           </div>
@@ -1084,62 +1101,90 @@ export default function SaidasPage() {
                       </div>
                     ))}
                   </div>
+
+                  <div className="flex justify-between items-center px-5 py-3.5 border-t border-white/[0.08] text-sm">
+                    <span className="text-text-secondary">{data.length} {data.length === 1 ? 'lançamento' : 'lançamentos'}</span>
+                    <span className="font-semibold">Total: <span className="text-danger">{brl(total)}</span></span>
+                  </div>
                 </>
               )}
-            </Card>
+            </div>
           </div>
 
-          <div className="lg:col-span-1 space-y-6">
-            <Card className="p-6 space-y-6 bg-panel border border-border shadow-sm">
+          {/* Coluna lateral */}
+          <aside className="xl:col-span-3 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-1 gap-4">
+            <div className="card !p-5 flex flex-col gap-4">
               <div>
-                <h3 className="font-bold text-lg text-text">Orçamentos Mensais</h3>
-                <p className="text-xs text-text-secondary mt-1">Consumo do orçamento no mês atual</p>
+                <h3 className="font-semibold text-lg">Por categoria</h3>
+                <p className="text-xs text-text-secondary mt-0.5">Da lista filtrada</p>
               </div>
-              
-              {activeBudgets.length === 0 ? (
-                <p className="text-xs text-text-secondary text-center py-6 leading-relaxed">
-                  Nenhum limite de orçamento configurado. Configure limites na aba de <strong>Categorias</strong> em <strong>Cadastros</strong>.
-                </p>
-              ) : (
-                <div className="space-y-4">
-                  {activeBudgets.map((b) => {
-                    let progressColor = "bg-green-500";
-                    if (b.percent >= 90) {
-                      progressColor = "bg-red-500";
-                    } else if (b.percent >= 70) {
-                      progressColor = "bg-amber-500";
-                    }
-                    
-                    return (
-                      <div key={b.id} className="space-y-2">
-                        <div className="flex justify-between text-xs font-semibold">
-                          <span className="text-text">{b.name}</span>
-                          <span className={cn(
-                            "font-bold",
-                            b.percent >= 90 ? "text-red-500" : b.percent >= 70 ? "text-amber-500" : "text-green-500"
-                          )}>
-                            {b.percent.toFixed(0)}%
-                          </span>
-                        </div>
-                        
-                        <div className="w-full bg-neutral-800 rounded-full h-2 overflow-hidden">
-                          <div 
-                            className={cn("h-full rounded-full transition-all duration-500", progressColor)}
-                            style={{ width: `${Math.min(b.percent, 100)}%` }}
-                          />
-                        </div>
-                        
-                        <div className="flex justify-between text-[10px] text-text-secondary">
-                          <span>R$ {b.spent.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
-                          <span>LMT: R$ {b.limit.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
-                        </div>
-                      </div>
-                    );
-                  })}
+              {byCategory.length === 0 ? (
+                <p className="text-sm text-text-secondary">Sem gastos no período.</p>
+              ) : byCategory.slice(0, 8).map(c => (
+                <div key={c.name} className="flex flex-col gap-1.5">
+                  <div className="flex justify-between gap-2 text-sm">
+                    <span className="flex items-center gap-2 min-w-0">
+                      <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: catColor(c.name) }} />
+                      <span className="truncate">{c.name}</span>
+                    </span>
+                    <span className="font-semibold whitespace-nowrap">{brl(c.value, 0)}</span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
+                    <div className="h-full rounded-full" style={{ width: `${(c.value / maxCat) * 100}%`, backgroundColor: catColor(c.name) }} />
+                  </div>
                 </div>
-              )}
-            </Card>
-          </div>
+              ))}
+            </div>
+
+            <div className="card !p-5 flex flex-col gap-4">
+              <div>
+                <h3 className="font-semibold text-lg">Orçamentos do mês</h3>
+                <p className="text-xs text-text-secondary mt-0.5">Consumo do orçamento no mês atual</p>
+              </div>
+              {activeBudgets.length === 0 ? (
+                <p className="text-sm text-text-secondary leading-relaxed">
+                  Nenhum limite configurado. Defina limites por categoria em <Link href="/cadastros" className="text-accent hover:underline">Cadastros</Link>.
+                </p>
+              ) : activeBudgets.map((b) => {
+                const tone = b.percent >= 100 ? 'bg-danger' : b.percent >= 80 ? 'bg-amber-500' : 'bg-accent';
+                return (
+                  <div key={b.id} className="flex flex-col gap-1.5">
+                    <div className="flex justify-between text-sm">
+                      <span className="font-medium">{b.name}</span>
+                      <span className={cn('font-semibold', b.percent >= 100 ? 'text-danger' : b.percent >= 80 ? 'text-amber-500' : '')}>{b.percent.toFixed(0)}%</span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
+                      <div className={cn('h-full rounded-full transition-all duration-500', tone)} style={{ width: `${Math.min(b.percent, 100)}%` }} />
+                    </div>
+                    <div className="flex justify-between text-[11px] text-text-secondary">
+                      <span>{brl(b.spent)}</span>
+                      <span>Limite {brl(b.limit)}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="card !p-5 flex flex-col gap-4">
+              <div>
+                <h3 className="font-semibold text-lg">Por responsável</h3>
+                <p className="text-xs text-text-secondary mt-0.5">Quem gastou, na lista filtrada</p>
+              </div>
+              {byPerson.length === 0 ? (
+                <p className="text-sm text-text-secondary">Sem gastos no período.</p>
+              ) : byPerson.map(p => (
+                <div key={p.name} className="flex flex-col gap-1.5">
+                  <div className="flex justify-between gap-2 text-sm">
+                    <span className="truncate">{p.name}</span>
+                    <span className="font-semibold whitespace-nowrap">{brl(p.value, 0)}</span>
+                  </div>
+                  <div className="h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
+                    <div className="h-full rounded-full bg-foreground/70" style={{ width: `${(p.value / maxPerson) * 100}%` }} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </aside>
         </div>
 
         {/* Delete Confirmation Modal */}
@@ -1177,26 +1222,26 @@ export default function SaidasPage() {
         </Modal>
 
         {selectedExpenseIds.length > 0 && (
-          <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-neutral-950/80 backdrop-blur-xl border border-border/80 px-6 py-4 rounded-2xl flex items-center gap-6 shadow-2xl animate-fade-in-up">
+          <div className="fixed bottom-24 lg:bottom-6 left-1/2 -translate-x-1/2 z-50 glass !bg-panel/90 px-5 py-3 rounded-full flex items-center gap-5 shadow-2xl animate-fade-in-up">
             <span className="text-sm font-semibold text-text">
               {selectedExpenseIds.length} {selectedExpenseIds.length === 1 ? 'item selecionado' : 'itens selecionados'}
             </span>
             <div className="flex gap-2">
               <button 
                 onClick={handleBulkMarkPaid}
-                className="px-4 py-2 bg-accent/20 hover:bg-accent/30 text-accent font-bold rounded-xl text-xs transition-colors flex items-center gap-1.5 border border-accent/30"
+                className="h-9 px-4 bg-accent text-on-accent font-semibold rounded-full text-xs transition-colors flex items-center gap-1.5 cursor-pointer"
               >
                 <Check className="w-3.5 h-3.5" /> Marcar Pago
               </button>
               <button 
                 onClick={() => setIsBulkDeleteConfirmOpen(true)}
-                className="px-4 py-2 bg-red-500/20 hover:bg-red-500/30 text-red-500 font-bold rounded-xl text-xs transition-colors flex items-center gap-1.5 border border-red-500/30"
+                className="h-9 px-4 bg-danger/15 hover:bg-danger/25 text-danger font-semibold rounded-full text-xs transition-colors flex items-center gap-1.5 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" /> Excluir
               </button>
               <button 
                 onClick={() => setSelectedExpenseIds([])}
-                className="px-3 py-2 hover:bg-neutral-800 text-text-secondary hover:text-text font-bold rounded-xl text-xs transition-all"
+                className="h-9 px-3 hover:bg-white/[0.08] text-text-secondary hover:text-foreground font-semibold rounded-full text-xs transition-all cursor-pointer"
               >
                 Cancelar
               </button>
