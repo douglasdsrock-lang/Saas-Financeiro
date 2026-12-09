@@ -11,10 +11,13 @@ import {
   PlusCircle,
   LineChart,
   ChevronLeft,
-  ChevronRight
+  ChevronRight,
+  Moon,
+  Sun
 } from 'lucide-react';
 import { useAuth } from '@/hooks/use-auth';
 import { cn } from '@/lib/utils';
+import { useTheme } from '@/components/theme-provider';
 
 interface SidebarLayoutProps {
   children: React.ReactNode;
@@ -27,6 +30,49 @@ const menuItems = [
   { name: 'Investimentos', short: 'Investir', icon: LineChart, path: '/investimentos', invest: true },
   { name: 'Cadastros', short: 'Cadastros', icon: PlusCircle, path: '/cadastros' },
 ];
+
+function ThemeSwitch({ collapsed = false }: { collapsed?: boolean }) {
+  const { theme, toggleTheme } = useTheme();
+  const isLight = theme === 'light';
+  const label = isLight ? 'Mudar para o modo escuro' : 'Mudar para o modo claro';
+
+  if (collapsed) {
+    return (
+      <button
+        onClick={toggleTheme}
+        className="w-12 h-12 mx-auto rounded-full text-text-secondary hover:text-foreground hover:bg-white/[0.06] flex items-center justify-center transition-colors cursor-pointer"
+        aria-label={label}
+        title={label}
+      >
+        {isLight ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+      </button>
+    );
+  }
+
+  return (
+    <button
+      onClick={toggleTheme}
+      role="switch"
+      aria-checked={isLight}
+      aria-label={label}
+      className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-full text-sm text-text-secondary hover:text-foreground hover:bg-white/[0.05] transition-colors cursor-pointer"
+    >
+      <span className="flex items-center gap-2.5">
+        {isLight ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+        {isLight ? 'Modo claro' : 'Modo escuro'}
+      </span>
+      <span className={cn(
+        'relative w-10 h-[22px] rounded-full transition-colors shrink-0',
+        isLight ? 'bg-accent' : 'bg-white/[0.14]'
+      )}>
+        <span className={cn(
+          'absolute top-[3px] w-4 h-4 rounded-full shadow transition-all',
+          isLight ? 'left-[21px] bg-on-accent' : 'left-[3px] bg-foreground'
+        )} />
+      </span>
+    </button>
+  );
+}
 
 function Logo({ compact = false }: { compact?: boolean }) {
   return (
@@ -66,7 +112,7 @@ export default function SidebarLayout({ children }: SidebarLayoutProps) {
     <div className="min-h-screen flex">
       {/* Menu lateral (desktop) */}
       <aside className={cn(
-        'hidden lg:flex flex-col h-screen sticky top-0 border-r border-white/[0.08] transition-all duration-300 shrink-0 overflow-y-auto py-7',
+        'hidden lg:flex flex-col h-screen sticky top-0 glass !border-y-0 !border-l-0 transition-all duration-300 shrink-0 overflow-y-auto py-7',
         collapsed ? 'w-20 px-3' : 'w-64 px-5'
       )}>
         <div className={cn('flex items-center mb-8', collapsed ? 'flex-col gap-4' : 'justify-between pl-1')}>
@@ -106,6 +152,7 @@ export default function SidebarLayout({ children }: SidebarLayoutProps) {
         </nav>
 
         <div className="mt-auto pt-5 border-t border-white/[0.08] flex flex-col gap-2">
+          <ThemeSwitch collapsed={collapsed} />
           <div className={cn('flex items-center gap-3', collapsed ? 'justify-center' : 'px-2')} title={collapsed ? user?.email : undefined}>
             <div className="w-9 h-9 rounded-full bg-white/[0.06] border border-white/[0.12] flex items-center justify-center font-semibold text-sm shrink-0">
               {initial}
@@ -135,6 +182,8 @@ export default function SidebarLayout({ children }: SidebarLayoutProps) {
         {/* Topo (celular) */}
         <header className="lg:hidden h-16 bg-background/90 backdrop-blur-lg border-b border-white/[0.08] flex items-center justify-between px-5 sticky top-0 z-40">
           <Logo compact />
+          <div className="flex items-center gap-1">
+          <ThemeSwitch collapsed />
           <button
             onClick={signOut}
             className="w-10 h-10 rounded-full text-text-secondary hover:text-danger flex items-center justify-center cursor-pointer"
@@ -142,9 +191,10 @@ export default function SidebarLayout({ children }: SidebarLayoutProps) {
           >
             <LogOut className="w-5 h-5" />
           </button>
+          </div>
         </header>
 
-        <div className="px-5 py-6 pb-28 lg:px-8 lg:py-8 2xl:px-10 max-w-[2000px] mx-auto w-full">
+        <div className="px-5 py-6 pb-28 lg:px-7 lg:py-6 2xl:px-9 max-w-[2000px] mx-auto w-full">
           {children}
         </div>
 

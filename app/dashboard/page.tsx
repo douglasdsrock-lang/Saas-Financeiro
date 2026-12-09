@@ -35,6 +35,7 @@ import { supabase } from '@/lib/supabase';
 import { handleSupabaseError } from '@/lib/utils';
 import { format, startOfMonth, endOfMonth, subMonths, addMonths, subDays, isSameMonth } from 'date-fns';
 import { getBillCycle, clampedDate } from '@/lib/finance';
+import { useChartColors } from '@/components/theme-provider';
 import { ptBR } from 'date-fns/locale';
 
 // Paleta categórica validada no fundo escuro (dataviz validate_palette: todas as checagens passam).
@@ -56,6 +57,7 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [currentDate, setCurrentDate] = useState(new Date());
+  const cc = useChartColors();
 
   // DashboardPage: Rendering...
   
@@ -1071,7 +1073,9 @@ export default function DashboardPage() {
     };
   });
   const flowEnd = flowData.length ? flowData[flowData.length - 1].saldo : 0;
-  const flowMin = flowData.reduce((m: any, d: any) => (m === null || d.saldo < m.saldo ? d : m), null as any);
+  const flowMin = flowData
+    .filter((d: any) => d.day >= Math.max(1, todayDay))
+    .reduce((m: any, d: any) => (m === null || d.saldo < m.saldo ? d : m), null as any);
   const flowTicks = flowData.filter((d: any) => d.day === 1 || d.day % 5 === 0).map((d: any) => d.day);
 
   // Investimentos
@@ -1089,9 +1093,9 @@ export default function DashboardPage() {
   const avg = (k: string) => (histWithData.length ? histWithData.reduce((s: number, h: any) => s + (h[k] || 0), 0) / histWithData.length : 0);
 
   const tooltipStyle = {
-    contentStyle: { backgroundColor: '#16171C', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 12, fontSize: 12 },
-    itemStyle: { color: '#F4F5EF' },
-    labelStyle: { color: '#A3A8B0', marginBottom: 4 },
+    contentStyle: { backgroundColor: cc.tooltipBg, border: `1px solid ${cc.tooltipBorder}`, borderRadius: 12, fontSize: 12 },
+    itemStyle: { color: cc.text },
+    labelStyle: { color: cc.textSecondary, marginBottom: 4 },
     formatter: (value: any) => brl(Number(value)),
   };
 
@@ -1100,10 +1104,10 @@ export default function DashboardPage() {
     const left = p ? p.entradas - p.saidas : 0;
     return (
       <g transform={`translate(${x},${y})`}>
-        <text dy={14} textAnchor="middle" fill={p?.current ? '#F4F5EF' : '#A3A8B0'} fontSize={11} fontFamily="var(--font-geist-mono)">
+        <text dy={14} textAnchor="middle" fill={p?.current ? cc.text : cc.textSecondary} fontSize={11} fontFamily="var(--font-geist-mono)">
           {payload.value}{p?.current ? ' · ATUAL' : ''}
         </text>
-        <text dy={30} textAnchor="middle" fill={left >= 0 ? '#D7FF3C' : '#FF5C5C'} fontSize={12} fontWeight={600}>
+        <text dy={30} textAnchor="middle" fill={left >= 0 ? cc.accent : cc.danger} fontSize={12} fontWeight={600}>
           {compactBRL(left)}
         </text>
       </g>
@@ -1112,22 +1116,22 @@ export default function DashboardPage() {
 
   return (
     <SidebarLayout>
-      <div className="flex flex-col gap-5">
+      <div className="flex flex-col gap-4">
         {/* Cabeçalho */}
-        <header className="flex flex-wrap items-end justify-between gap-5">
-          <div className="flex flex-col gap-3 min-w-0">
+        <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-4">
+          <div className="flex flex-col gap-2 min-w-0">
             <span className="self-start inline-flex items-center gap-2 font-mono text-xs uppercase text-text-secondary border border-white/[0.16] rounded-full px-3 py-1">
               <span className="w-[7px] h-[7px] bg-accent rounded-[2px]" />
               {monthLabel}
             </span>
-            <h1 className="font-display font-semibold text-[34px] sm:text-[44px] leading-[1.04]">
+            <h1 className="font-display font-semibold text-[30px] sm:text-[40px] leading-[1.04]">
               {balanceForecast >= 0 ? 'Sobram ' : 'Faltam '}
               <span className={balanceForecast >= 0 ? 'text-accent font-extrabold' : 'text-danger font-extrabold'}>
                 {brl(Math.abs(balanceForecast), 0)}
               </span>
               {` ${when}.`}
             </h1>
-            <p className="text-text-secondary text-[15px]">
+            <p className="text-text-secondary text-sm">
               {stats.predictedIncome > 0
                 ? `${usedPct}% do que entra já está comprometido.`
                 : 'Nenhuma entrada prevista para o mês.'}
@@ -1140,7 +1144,7 @@ export default function DashboardPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="flex items-center bg-panel border border-white/[0.12] rounded-full">
+            <div className="flex items-center glass rounded-full">
               <button
                 onClick={() => setCurrentDate(subMonths(currentDate, 1))}
                 className="w-11 h-11 flex items-center justify-center text-text-secondary hover:text-foreground cursor-pointer"
@@ -1167,32 +1171,32 @@ export default function DashboardPage() {
 
         {/* Números do mês */}
         <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5 gap-4">
-          <div className="bg-accent text-on-accent rounded-[18px] p-[22px] flex flex-col gap-3">
+          <div className="bg-accent text-on-accent rounded-[18px] p-5 flex flex-col gap-2.5">
             <span className="font-mono text-xs">SALDO DO MÊS</span>
-            <span className="font-display font-extrabold text-[32px] leading-none tracking-tight">{brl(stats.balance)}</span>
+            <span className="font-display font-extrabold text-[30px] leading-none tracking-tight">{brl(stats.balance)}</span>
             <div className="h-2 rounded-full bg-on-accent/15">
               <div className="h-full rounded-full bg-on-accent" style={{ width: `${Math.min(100, usedPct)}%` }} />
             </div>
             <span className="text-[13px] font-medium">Previsto no fim do mês: {brl(balanceForecast)}</span>
           </div>
 
-          <div className="card !p-[22px] flex flex-col gap-3">
+          <div className="card !p-5 flex flex-col gap-2.5">
             <span className="tag-mono flex items-center gap-2"><TrendingUp className="w-3.5 h-3.5 text-accent" />Entradas</span>
-            <span className="font-display font-semibold text-[30px] leading-none tracking-tight">{brl(stats.totalIncome)}</span>
+            <span className="font-display font-semibold text-[28px] leading-none tracking-tight">{brl(stats.totalIncome)}</span>
             <span className="text-[13px] text-text-secondary">Previsto: <span className="text-accent font-medium">{brl(stats.predictedIncome)}</span></span>
             <span className="text-xs text-text-secondary">{brl(toReceive)} ainda a receber</span>
           </div>
 
-          <div className="card !p-[22px] flex flex-col gap-3">
+          <div className="card !p-5 flex flex-col gap-2.5">
             <span className="tag-mono flex items-center gap-2"><TrendingDown className="w-3.5 h-3.5 text-danger" />Saídas</span>
-            <span className="font-display font-semibold text-[30px] leading-none tracking-tight">{brl(stats.totalExpense)}</span>
+            <span className="font-display font-semibold text-[28px] leading-none tracking-tight">{brl(stats.totalExpense)}</span>
             <span className="text-[13px] text-text-secondary">Previsto: <span className="text-foreground font-medium">{brl(stats.predictedExpense)}</span></span>
             <span className="text-xs text-text-secondary">{brl(toPay)} ainda a pagar</span>
           </div>
 
-          <div className="card !p-[22px] flex flex-col gap-3">
+          <div className="card !p-5 flex flex-col gap-2.5">
             <span className="tag-mono flex items-center gap-2"><CreditCard className="w-3.5 h-3.5" />Faturas de cartão</span>
-            <span className="font-display font-semibold text-[30px] leading-none tracking-tight">{brl(stats.cardSpending)}</span>
+            <span className="font-display font-semibold text-[28px] leading-none tracking-tight">{brl(stats.cardSpending)}</span>
             <span className="text-[13px] text-text-secondary">
               {cardBillReminders.length > 0
                 ? <>{cardBillReminders.length} {cardBillReminders.length > 1 ? 'faturas' : 'fatura'} a pagar: <span className="text-foreground font-medium">{brl(cardsToPay)}</span></>
@@ -1201,9 +1205,9 @@ export default function DashboardPage() {
             <span className="text-xs text-text-secondary">{brl(totalDebt)} parcelado nos próximos meses</span>
           </div>
 
-          <div className="card !p-[22px] flex flex-col gap-3 sm:col-span-2 lg:col-span-1">
+          <div className="card !p-5 flex flex-col gap-2.5 sm:col-span-2 lg:col-span-1">
             <span className="tag-mono flex items-center gap-2"><span className="w-2 h-2 rounded-[2px] bg-invest" />Investido no mês</span>
-            <span className="font-display font-semibold text-[30px] leading-none tracking-tight text-invest-text">{brl(stats.currentMonthInvested)}</span>
+            <span className="font-display font-semibold text-[28px] leading-none tracking-tight text-invest-text">{brl(stats.currentMonthInvested)}</span>
             <div className="h-1.5 rounded-full bg-white/[0.07]">
               <div className="h-full rounded-full bg-invest" style={{ width: `${Math.min(100, investPct)}%` }} />
             </div>
@@ -1220,11 +1224,15 @@ export default function DashboardPage() {
               <div>
                 <h2 className="font-semibold text-[22px]">Fluxo do mês</h2>
                 <p className="text-xs text-text-secondary mt-1">Saldo acumulado dia a dia: o que já aconteceu + o que está agendado</p>
+                <div className="flex gap-4 text-xs text-text-secondary mt-2.5">
+                  <span className="flex items-center gap-1.5"><span className="w-4 h-0.5 bg-accent" />Realizado</span>
+                  <span className="flex items-center gap-1.5"><span className="w-4 border-t-2 border-dashed border-accent" />Agendado</span>
+                </div>
               </div>
               <div className="flex flex-wrap gap-5">
                 {flowMin && (
                   <div className="text-right">
-                    <div className="tag-mono !text-[10px]">Dia mais apertado</div>
+                    <div className="tag-mono !text-[10px]">{isThisMonth ? 'Dia mais apertado daqui pra frente' : 'Dia mais apertado'}</div>
                     <div className={`text-sm font-semibold ${flowMin.saldo < 0 ? 'text-danger' : ''}`}>
                       Dia {flowMin.day}: {brl(flowMin.saldo)}
                     </div>
@@ -1236,48 +1244,44 @@ export default function DashboardPage() {
                 </div>
               </div>
             </div>
-            <div className="flex gap-4 text-xs text-text-secondary -mt-1">
-              <span className="flex items-center gap-1.5"><span className="w-4 h-0.5 bg-accent" />Realizado</span>
-              <span className="flex items-center gap-1.5"><span className="w-4 border-t-2 border-dashed border-accent" />Agendado</span>
-            </div>
-            <div className="h-[260px] w-full">
+            <div className="h-[240px] w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart data={flowData} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
                   <defs>
                     <linearGradient id="flowFill" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#D7FF3C" stopOpacity={0.28} />
-                      <stop offset="100%" stopColor="#D7FF3C" stopOpacity={0} />
+                      <stop offset="0%" stopColor={cc.accent} stopOpacity={0.28} />
+                      <stop offset="100%" stopColor={cc.accent} stopOpacity={0} />
                     </linearGradient>
                   </defs>
-                  <CartesianGrid vertical={false} stroke="rgba(255,255,255,0.06)" />
+                  <CartesianGrid vertical={false} stroke={cc.grid} />
                   <XAxis
                     dataKey="day" axisLine={false} tickLine={false} ticks={flowTicks}
-                    tick={{ fill: '#A3A8B0', fontSize: 11 }}
+                    tick={{ fill: cc.textSecondary, fontSize: 11 }}
                   />
                   <YAxis
                     axisLine={false} tickLine={false} width={60}
-                    tick={{ fill: '#A3A8B0', fontSize: 11 }}
+                    tick={{ fill: cc.textSecondary, fontSize: 11 }}
                     tickFormatter={(v) => (Math.abs(v) >= 1000 ? `R$ ${Math.round(v / 1000)}k` : `R$ ${Math.round(v)}`)}
                   />
-                  <ReferenceLine y={0} stroke="rgba(255,255,255,0.25)" />
+                  <ReferenceLine y={0} stroke={cc.refLine} />
                   {isThisMonth && (
                     <ReferenceLine
-                      x={todayDay} stroke="rgba(255,255,255,0.35)" strokeDasharray="3 3"
-                      label={{ value: 'HOJE', position: 'insideTopRight', fill: '#A3A8B0', fontSize: 10 }}
+                      x={todayDay} stroke={cc.refLine} strokeDasharray="3 3"
+                      label={{ value: 'HOJE', position: 'insideTopRight', fill: cc.textSecondary, fontSize: 10 }}
                     />
                   )}
                   <Tooltip
                     {...tooltipStyle}
                     labelFormatter={(l: any) => `Dia ${l}`}
-                    cursor={{ stroke: 'rgba(255,255,255,0.2)' }}
+                    cursor={{ stroke: cc.refLine }}
                   />
                   <Area
-                    type="stepAfter" dataKey="realizado" name="Realizado" stroke="#D7FF3C" strokeWidth={2}
+                    type="stepAfter" dataKey="realizado" name="Realizado" stroke={cc.accentLine} strokeWidth={2}
                     fill="url(#flowFill)" connectNulls={false} dot={false} activeDot={{ r: 4 }}
                   />
                   <Area
-                    type="stepAfter" dataKey="previsto" name="Agendado" stroke="#D7FF3C" strokeWidth={2}
-                    strokeDasharray="6 4" fill="#D7FF3C" fillOpacity={0.06} connectNulls={false} dot={false} activeDot={{ r: 4 }}
+                    type="stepAfter" dataKey="previsto" name="Agendado" stroke={cc.accentLine} strokeWidth={2}
+                    strokeDasharray="6 4" fill={cc.accent} fillOpacity={0.06} connectNulls={false} dot={false} activeDot={{ r: 4 }}
                   />
                 </AreaChart>
               </ResponsiveContainer>
@@ -1296,25 +1300,25 @@ export default function DashboardPage() {
                 <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-[3px] bg-muted" />Saídas</span>
               </div>
             </div>
-            <div className="h-[300px] w-full">
+            <div className="h-[250px] w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={projectionData} margin={{ top: 10, right: 0, left: 0, bottom: 20 }} barGap={4}>
-                  <CartesianGrid vertical={false} stroke="rgba(255,255,255,0.06)" />
+                  <CartesianGrid vertical={false} stroke={cc.grid} />
                   <XAxis dataKey="name" axisLine={false} tickLine={false} tick={<ProjectionTick />} interval={0} />
                   <YAxis
                     axisLine={false} tickLine={false} width={56}
-                    tick={{ fill: '#A3A8B0', fontSize: 11 }}
+                    tick={{ fill: cc.textSecondary, fontSize: 11 }}
                     tickFormatter={(v) => (v >= 1000 ? `R$ ${Math.round(v / 1000)}k` : `R$ ${v}`)}
                   />
-                  <Tooltip {...tooltipStyle} cursor={{ fill: 'rgba(255,255,255,0.03)' }} />
+                  <Tooltip {...tooltipStyle} cursor={{ fill: cc.cursor }} />
                   <Bar dataKey="entradas" name="Entradas" radius={[4, 4, 0, 0]} maxBarSize={36}>
                     {projectionData.map((p: any, i: number) => (
-                      <Cell key={`in-${i}`} fill="#D7FF3C" fillOpacity={p.current ? 1 : 0.45} />
+                      <Cell key={`in-${i}`} fill={cc.accent} fillOpacity={p.current ? 1 : 0.45} />
                     ))}
                   </Bar>
                   <Bar dataKey="saidas" name="Saídas" radius={[4, 4, 0, 0]} maxBarSize={36}>
                     {projectionData.map((p: any, i: number) => (
-                      <Cell key={`out-${i}`} fill={p.current ? '#A3A8B0' : '#5D6168'} />
+                      <Cell key={`out-${i}`} fill={p.current ? cc.mutedStrong : cc.muted} />
                     ))}
                   </Bar>
                 </BarChart>
@@ -1348,7 +1352,7 @@ export default function DashboardPage() {
                   const [y, m, d] = item.date.split('-');
                   const itemMonth = format(new Date(Number(y), Number(m) - 1, 1), 'MMM', { locale: ptBR }).replace('.', '').toUpperCase();
                   return (
-                    <div key={`${item.kind}-${item.key}`} className="flex items-center gap-3 py-3 border-t border-white/[0.08]">
+                    <div key={`${item.kind}-${item.key}`} className="flex items-center gap-3 py-2.5 border-t border-white/[0.08]">
                       <div className="w-11 shrink-0 text-center">
                         <div className={`font-display font-extrabold text-xl leading-none ${late ? 'text-danger' : ''}`}>{d}</div>
                         <div className="font-mono text-[10px] text-text-secondary">{itemMonth}</div>
@@ -1391,7 +1395,7 @@ export default function DashboardPage() {
                 <div className="h-[240px] relative">
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
-                      <Pie data={donutCategories} innerRadius={78} outerRadius={110} paddingAngle={2} dataKey="value" stroke="#16171C" strokeWidth={2}>
+                      <Pie data={donutCategories} innerRadius={78} outerRadius={110} paddingAngle={2} dataKey="value" stroke={cc.surface} strokeWidth={2}>
                         {donutCategories.map((c: any) => <Cell key={c.name} fill={c.color} />)}
                       </Pie>
                       <Tooltip {...tooltipStyle} />
@@ -1425,7 +1429,7 @@ export default function DashboardPage() {
                             className="h-full rounded-full transition-[width] duration-700"
                             style={{
                               width: `${budget && budget.limit > 0 ? Math.min(100, (c.value / budget.limit) * 100) : pctOfTotal}%`,
-                              backgroundColor: over ? '#FF5C5C' : c.color
+                              backgroundColor: over ? cc.danger : c.color
                             }}
                           />
                         </div>
@@ -1486,7 +1490,7 @@ export default function DashboardPage() {
                     <div className="h-[132px]">
                       <ResponsiveContainer width="100%" height="100%">
                         <PieChart>
-                          <Pie data={allocation} innerRadius={42} outerRadius={62} paddingAngle={2} dataKey="value" stroke="#16171C" strokeWidth={2}>
+                          <Pie data={allocation} innerRadius={42} outerRadius={62} paddingAngle={2} dataKey="value" stroke={cc.surface} strokeWidth={2}>
                             {allocation.map((c: any) => <Cell key={c.name} fill={c.color} />)}
                           </Pie>
                           <Tooltip {...tooltipStyle} />
@@ -1521,15 +1525,15 @@ export default function DashboardPage() {
                   <div className="h-[240px] w-full">
                     <ResponsiveContainer width="100%" height="100%">
                       <AreaChart data={investSummary.evolution} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-                        <CartesianGrid vertical={false} stroke="rgba(255,255,255,0.06)" />
-                        <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#A3A8B0', fontSize: 10 }} interval="preserveStartEnd" />
+                        <CartesianGrid vertical={false} stroke={cc.grid} />
+                        <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: cc.textSecondary, fontSize: 10 }} interval="preserveStartEnd" />
                         <YAxis
                           axisLine={false} tickLine={false} width={60}
-                          tick={{ fill: '#A3A8B0', fontSize: 11 }}
+                          tick={{ fill: cc.textSecondary, fontSize: 11 }}
                           tickFormatter={(v) => (Math.abs(v) >= 1000 ? `R$ ${Math.round(v / 1000)}k` : `R$ ${Math.round(v)}`)}
                         />
-                        <Tooltip {...tooltipStyle} cursor={{ stroke: 'rgba(255,255,255,0.2)' }} />
-                        <Area type="monotone" dataKey="aportado" name="Aportado" stackId="p" stroke="#5B9DFF" strokeWidth={2} fill="#5B9DFF" fillOpacity={0.22} />
+                        <Tooltip {...tooltipStyle} cursor={{ stroke: cc.refLine }} />
+                        <Area type="monotone" dataKey="aportado" name="Aportado" stackId="p" stroke={cc.invest} strokeWidth={2} fill={cc.invest} fillOpacity={0.22} />
                         <Area type="monotone" dataKey="rendimentos" name="Rendimentos" stackId="p" stroke="#00a888" strokeWidth={2} fill="#00a888" fillOpacity={0.3} />
                       </AreaChart>
                     </ResponsiveContainer>
@@ -1593,30 +1597,30 @@ export default function DashboardPage() {
               <div className="h-[280px] w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <ComposedChart data={historyData} margin={{ top: 10, right: 8, left: 0, bottom: 0 }} barGap={3}>
-                    <CartesianGrid vertical={false} stroke="rgba(255,255,255,0.06)" />
-                    <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#A3A8B0', fontSize: 11 }} interval={0} />
+                    <CartesianGrid vertical={false} stroke={cc.grid} />
+                    <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: cc.textSecondary, fontSize: 11 }} interval={0} />
                     <YAxis
                       axisLine={false} tickLine={false} width={60}
-                      tick={{ fill: '#A3A8B0', fontSize: 11 }}
+                      tick={{ fill: cc.textSecondary, fontSize: 11 }}
                       tickFormatter={(v) => (Math.abs(v) >= 1000 ? `R$ ${Math.round(v / 1000)}k` : `R$ ${Math.round(v)}`)}
                     />
-                    <ReferenceLine y={0} stroke="rgba(255,255,255,0.25)" />
+                    <ReferenceLine y={0} stroke={cc.refLine} />
                     <Tooltip
                       {...tooltipStyle}
                       labelFormatter={(_: any, p: any) => p?.[0]?.payload?.label || ''}
-                      cursor={{ fill: 'rgba(255,255,255,0.03)' }}
+                      cursor={{ fill: cc.cursor }}
                     />
                     <Bar dataKey="entradas" name="Entradas" radius={[4, 4, 0, 0]} maxBarSize={28}>
                       {historyData.map((h: any, i: number) => (
-                        <Cell key={`hin-${i}`} fill="#D7FF3C" fillOpacity={h.current ? 1 : 0.6} />
+                        <Cell key={`hin-${i}`} fill={cc.accent} fillOpacity={h.current ? 1 : 0.6} />
                       ))}
                     </Bar>
                     <Bar dataKey="saidas" name="Saídas" radius={[4, 4, 0, 0]} maxBarSize={28}>
                       {historyData.map((h: any, i: number) => (
-                        <Cell key={`hout-${i}`} fill={h.current ? '#A3A8B0' : '#5D6168'} />
+                        <Cell key={`hout-${i}`} fill={h.current ? cc.mutedStrong : cc.muted} />
                       ))}
                     </Bar>
-                    <Line type="monotone" dataKey="sobra" name="Sobra" connectNulls={false} stroke="#F4F5EF" strokeWidth={2} dot={{ r: 3, fill: '#F4F5EF', strokeWidth: 0 }} activeDot={{ r: 5 }} />
+                    <Line type="monotone" dataKey="sobra" name="Sobra" connectNulls={false} stroke={cc.text} strokeWidth={2} dot={{ r: 3, fill: cc.text, strokeWidth: 0 }} activeDot={{ r: 5 }} />
                   </ComposedChart>
                 </ResponsiveContainer>
               </div>
@@ -1637,7 +1641,7 @@ export default function DashboardPage() {
                 <div className="h-[150px]">
                   <ResponsiveContainer width="100%" height="100%">
                     <PieChart>
-                      <Pie data={cardBreakdown} innerRadius={48} outerRadius={70} paddingAngle={2} dataKey="value" stroke="#16171C" strokeWidth={2}>
+                      <Pie data={cardBreakdown} innerRadius={48} outerRadius={70} paddingAngle={2} dataKey="value" stroke={cc.surface} strokeWidth={2}>
                         {cardBreakdown.map((c: any) => <Cell key={c.name} fill={cardColor(c.name)} />)}
                       </Pie>
                       <Tooltip {...tooltipStyle} />
