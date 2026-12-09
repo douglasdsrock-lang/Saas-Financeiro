@@ -27,6 +27,10 @@ import { cn } from '@/lib/utils';
 
 type TabType = 'people' | 'banks' | 'credit_cards' | 'categories' | 'recurring_bills' | 'recurring_incomes';
 
+// Mesma paleta categórica das outras telas (cor pela ordem dentro do tipo)
+const CAT_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef'];
+const CAT_OTHER = '#5D6168';
+
 export default function CadastrosPage() {
   const [activeTab, setActiveTab] = useState<TabType>('people');
   const [data, setData] = useState<any[]>([]);
@@ -41,6 +45,8 @@ export default function CadastrosPage() {
   const [categories, setCategories] = useState<any[]>([]);
   const [banks, setBanks] = useState<any[]>([]);
   const [creditCards, setCreditCards] = useState<any[]>([]);
+  const [recurringBills, setRecurringBills] = useState<any[]>([]);
+  const [recurringIncomes, setRecurringIncomes] = useState<any[]>([]);
 
   const { register, handleSubmit, reset, setValue, watch } = useForm();
   const paymentMethod = watch('payment_method');
@@ -71,17 +77,21 @@ export default function CadastrosPage() {
         return data || [];
       };
 
-      const [p, c, b, cc, budgetsData] = await Promise.all([
+      const [p, c, b, cc, budgetsData, rb, ri] = await Promise.all([
         fetchTable('people', supabase.from('people').select('*').eq('user_id', user.id)),
         fetchTable('categories', supabase.from('categories').select('*').eq('user_id', user.id)),
         fetchTable('banks', supabase.from('banks').select('*, people:person_id(name)').eq('user_id', user.id)),
         fetchTable('credit_cards', supabase.from('credit_cards').select('*').eq('user_id', user.id)),
-        fetchTable('category_budgets', supabase.from('category_budgets').select('*').eq('user_id', user.id))
+        fetchTable('category_budgets', supabase.from('category_budgets').select('*').eq('user_id', user.id)),
+        fetchTable('recurring_bills', supabase.from('recurring_bills').select('id, amount, active').eq('user_id', user.id)),
+        fetchTable('recurring_incomes', supabase.from('recurring_incomes').select('id, amount, active').eq('user_id', user.id))
       ]);
       setPeople(p);
       setCategories(c);
       setBanks(b);
       setCreditCards(cc);
+      setRecurringBills(rb);
+      setRecurringIncomes(ri);
 
       const budgetsMap: Record<string, number> = {};
       budgetsData.forEach((item: any) => {
@@ -428,152 +438,382 @@ export default function CadastrosPage() {
     }
   };
 
-  return (
-    <SidebarLayout>
-      <div className="space-y-8">
-        <div>
-          <h1 className="text-3xl font-bold">Cadastros</h1>
-          <p className="text-text-secondary">Gerencie as entidades base do seu sistema</p>
+  const brl = (n: number, decimals = 2) =>
+    `R$ ${Number(n || 0).toLocaleString('pt-BR', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
+
+  // ---------- Resumo para os blocos de cima ----------
+  const helperCount: Record<TabType, number> = {
+    people: people.length,
+    banks: banks.length,
+    credit_cards: creditCards.length,
+    categories: categories.length,
+    recurring_bills: recurringBills.length,
+    recurring_incomes: recurringIncomes.length,
+  };
+  const countFor = (id: TabType) => (id === activeTab && !loading ? data.length : helperCount[id]);
+  const monthlyOf = (rows: any[]) => rows.filter(r => r.active !== false).reduce((s, r) => s + Number(r.amount || 0), 0);
+  const billsList = activeTab === 'recurring_bills' && !loading ? data : recurringBills;
+  const incomesList = activeTab === 'recurring_incomes' && !loading ? data : recurringIncomes;
+  const tabHint: Record<TabType, string> = {
+    people: 'Quem participa das finanças',
+    banks: 'Contas e titulares',
+    credit_cards: 'Fechamento, vencimento e limite',
+    categories: 'Entradas, saídas e investimentos',
+    recurring_bills: `${brl(monthlyOf(billsList), 0)} por mês`,
+    recurring_incomes: `${brl(monthlyOf(incomesList), 0)} por mês`,
+  };
+  const tabDescription: Record<TabType, string> = {
+    people: 'As pessoas que aparecem como responsáveis por gastos, titulares de contas e de cartões.',
+    banks: 'Bancos e contas usados nas entradas, investimentos e pagamentos de fatura.',
+    credit_cards: 'Os dias de fechamento e vencimento definem em qual fatura cada compra cai.',
+    categories: 'Organizam entradas, saídas e investimentos. Categorias de saída podem ter limite de orçamento mensal.',
+    recurring_bills: 'Contas que se repetem todo mês e entram na agenda e na projeção da Visão geral.',
+    recurring_incomes: 'Receitas que se repetem todo mês e entram na projeção da Visão geral.',
+  };
+
+  const personName = (id?: string) => people.find(p => p.id === id)?.name;
+  const bankById = (id?: string) => banks.find(b => b.id === id);
+  const swatch = (color?: string, fallback = CAT_OTHER) => (color && /^#?[0-9a-fA-F]{3,8}$/.test(color) ? (color.startsWith('#') ? color : `#${color}`) : fallback);
+
+  const openNew = () => { setEditingItem(null); reset({ active: true }); setIsModalOpen(true); };
+
+  const ItemActions = ({ item }: { item: any }) => (
+    <div className="flex items-center gap-1 opacity-60 group-hover:opacity-100 transition-opacity shrink-0">
+      <button onClick={() => openEdit(item)} className="w-8 h-8 rounded-full hover:bg-white/[0.08] text-text-secondary hover:text-foreground flex items-center justify-center transition-colors cursor-pointer" title="Editar" aria-label={`Editar ${item.name}`}>
+        <Edit2 className="w-4 h-4" />
+      </button>
+      <button onClick={() => setDeleteConfirmId(item.id)} className="w-8 h-8 rounded-full hover:bg-danger/10 text-danger flex items-center justify-center transition-colors cursor-pointer" title="Excluir" aria-label={`Excluir ${item.name}`}>
+        <Trash2 className="w-4 h-4" />
+      </button>
+    </div>
+  );
+
+  const Avatar = ({ name, color }: { name?: string; color?: string }) => (
+    <span
+      className="w-10 h-10 rounded-full flex items-center justify-center font-semibold text-sm shrink-0 text-white"
+      style={{ backgroundColor: swatch(color, '#338ced') }}
+    >
+      {(name || '?').trim().charAt(0).toUpperCase()}
+    </span>
+  );
+
+  const TypePill = ({ type }: { type?: string }) => {
+    const map: Record<string, { label: string; cls: string; dot: string }> = {
+      income: { label: 'Entrada', cls: 'bg-accent/[0.14] text-accent', dot: 'bg-accent' },
+      expense: { label: 'Saída', cls: 'bg-danger/[0.12] text-danger', dot: 'bg-danger' },
+      investment: { label: 'Investimento', cls: 'bg-invest/[0.14] text-invest-text', dot: 'bg-invest' },
+    };
+    const t = map[type || ''] || map.investment;
+    return (
+      <span className={cn('inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold whitespace-nowrap', t.cls)}>
+        <span className={cn('w-1.5 h-1.5 rounded-full', t.dot)} />
+        {t.label}
+      </span>
+    );
+  };
+
+  const renderContent = () => {
+    if (loading) {
+      return (
+        <div className="py-16 flex flex-col items-center justify-center gap-3 text-text-secondary">
+          <RefreshCcw className="w-6 h-6 text-accent animate-spin" />
+          <p className="font-medium text-sm">Carregando...</p>
         </div>
-
-        <div className="flex overflow-x-auto pb-4 gap-2 no-scrollbar">
-          {tabs.map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setActiveTab(tab.id as TabType)}
-              className={cn(
-                "flex items-center gap-2 px-6 py-3 rounded-2xl font-bold transition-all whitespace-nowrap border",
-                activeTab === tab.id 
-                  ? "bg-accent border-accent text-on-accent shadow-lg shadow-accent/20" 
-                  : "bg-panel border-border text-text-secondary hover:border-accent/50"
-              )}
-            >
-              <tab.icon className="w-4 h-4" />
-              {tab.name}
-            </button>
-          ))}
+      );
+    }
+    if (data.length === 0) {
+      return (
+        <div className="py-16 flex flex-col items-center gap-4 text-center">
+          <p className="text-sm text-text-secondary">Nenhum registro encontrado.</p>
+          <button onClick={openNew} className="btn-primary !py-0 h-10 inline-flex items-center gap-1.5 text-sm">
+            <Plus className="w-4 h-4" /> Cadastrar o primeiro
+          </button>
         </div>
+      );
+    }
 
-        <Card>
-          {error && (
-            <div className="mb-6 bg-red-500/10 border border-red-500/20 p-4 rounded-xl flex items-center gap-3 text-red-500">
-              <AlertCircle className="w-5 h-5" />
-              <div className="flex-1 text-sm">
-                <p className="font-bold">Erro ao carregar dados</p>
-                <p>{error}</p>
-              </div>
-              <button onClick={() => fetchData()} className="p-2 hover:bg-red-500/10 rounded-lg transition-colors">
-                <RefreshCcw className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-
-          <div className="flex items-center justify-between mb-8">
-            <h3 className="text-xl font-bold">{tabs.find(t => t.id === activeTab)?.name}</h3>
-            <button 
-              onClick={() => { setEditingItem(null); reset({ active: true }); setIsModalOpen(true); }}
-              className="btn-primary flex items-center gap-2"
-            >
-              <Plus className="w-4 h-4" /> Novo Registro
-            </button>
+    switch (activeTab) {
+      case 'people':
+        return (
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3">
+            {data.map(item => {
+              const nBanks = banks.filter(b => b.person_id === item.id).length;
+              const nCards = creditCards.filter(c => c.holder_id === item.id).length;
+              return (
+                <div key={item.id} className="group flex items-center gap-3 p-4 rounded-[18px] bg-white/[0.03] border border-white/[0.07] hover:border-white/[0.14] transition-colors">
+                  <Avatar name={item.name} color={item.color} />
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold truncate">{item.name}</p>
+                    <p className="text-xs text-text-secondary mt-0.5">
+                      {nBanks} {nBanks === 1 ? 'banco' : 'bancos'} · {nCards} {nCards === 1 ? 'cartão' : 'cartões'}
+                    </p>
+                  </div>
+                  <ItemActions item={item} />
+                </div>
+              );
+            })}
           </div>
+        );
 
-          {loading ? (
-            <div className="py-12 text-center text-text-secondary">Carregando...</div>
-          ) : data.length === 0 ? (
-            <div className="py-12 text-center text-text-secondary">Nenhum registro encontrado.</div>
-          ) : (
-            <div className="overflow-x-auto">
+      case 'banks':
+        return (
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-3">
+            {data.map(item => {
+              const nCards = creditCards.filter(c => c.bank_id === item.id).length;
+              return (
+                <div key={item.id} className="group flex items-center gap-3 p-4 rounded-[18px] bg-white/[0.03] border border-white/[0.07] hover:border-white/[0.14] transition-colors">
+                  <span className="w-10 h-10 rounded-[12px] flex items-center justify-center shrink-0" style={{ backgroundColor: `${swatch(item.color)}26` }}>
+                    <Building2 className="w-5 h-5" style={{ color: swatch(item.color, '#8A8F96') }} />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-semibold truncate">{item.name}</p>
+                    <p className="text-xs text-text-secondary mt-0.5 truncate">
+                      {item.people?.name ? `Titular: ${item.people.name}` : 'Sem titular'}{nCards > 0 ? ` · ${nCards} ${nCards === 1 ? 'cartão' : 'cartões'}` : ''}
+                    </p>
+                  </div>
+                  <ItemActions item={item} />
+                </div>
+              );
+            })}
+          </div>
+        );
+
+      case 'credit_cards':
+        return (
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-4">
+            {data.map(item => {
+              const bank = bankById(item.bank_id);
+              const color = swatch(bank?.color, '#338ced');
+              return (
+                <div key={item.id} className={cn('group relative flex flex-col gap-5 p-5 rounded-[22px] border border-white/[0.10] overflow-hidden', item.active === false && 'opacity-55')}>
+                  <div className="absolute inset-0 pointer-events-none" style={{ background: `linear-gradient(135deg, ${color}38 0%, ${color}0d 55%, transparent 100%)` }} />
+                  <div className="relative flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-base truncate">{item.name}</p>
+                      <p className="text-xs text-text-secondary mt-0.5 truncate">
+                        {bank?.name || item.bank || 'Sem banco'}{personName(item.holder_id) ? ` · ${personName(item.holder_id)}` : ''}
+                      </p>
+                    </div>
+                    <CreditCard className="w-5 h-5 shrink-0" style={{ color }} />
+                  </div>
+                  <div className="relative">
+                    <p className="tag-mono !text-[10px]">Limite</p>
+                    <p className="font-display font-semibold text-[22px] leading-tight tracking-tight">{brl(Number(item.limit_amount || 0))}</p>
+                  </div>
+                  <div className="relative flex items-end justify-between gap-2">
+                    <div className="flex gap-5 text-sm">
+                      <div>
+                        <p className="tag-mono !text-[10px]">Fecha</p>
+                        <p className="font-semibold">Dia {item.closing_day}</p>
+                      </div>
+                      <div>
+                        <p className="tag-mono !text-[10px]">Vence</p>
+                        <p className="font-semibold">Dia {item.due_day}</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {item.active === false && <span className="text-[11px] font-semibold text-text-secondary mr-1">Inativo</span>}
+                      <ItemActions item={item} />
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        );
+
+      case 'categories': {
+        const groups = [
+          { type: 'expense', title: 'Saídas' },
+          { type: 'income', title: 'Entradas' },
+          { type: 'investment', title: 'Investimentos' },
+        ];
+        return (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {groups.map(g => {
+              const rows = data.filter(c => (g.type === 'investment' ? !['income', 'expense'].includes(c.type) : c.type === g.type));
+              return (
+                <div key={g.type} className="flex flex-col gap-2 p-4 rounded-[18px] bg-white/[0.03] border border-white/[0.07]">
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <TypePill type={g.type} />
+                    <span className="text-xs text-text-secondary">{rows.length} {rows.length === 1 ? 'categoria' : 'categorias'}</span>
+                  </div>
+                  {rows.length === 0 ? (
+                    <p className="text-sm text-text-secondary py-2">Nenhuma ainda.</p>
+                  ) : rows.map((item, idx) => (
+                    <div key={item.id} className="group flex items-center gap-3 py-2 border-b border-white/[0.06] last:border-0">
+                      <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: idx < CAT_COLORS.length ? CAT_COLORS[idx] : CAT_OTHER }} />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-medium truncate">{item.name}</p>
+                        {g.type === 'expense' && (
+                          <p className="text-xs text-text-secondary mt-0.5">
+                            {categoryBudgets[item.id] ? <>Limite <span className="text-foreground font-semibold">{brl(categoryBudgets[item.id], 0)}</span>/mês</> : 'Sem limite'}
+                          </p>
+                        )}
+                      </div>
+                      <ItemActions item={item} />
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+        );
+      }
+
+      case 'recurring_bills':
+      case 'recurring_incomes': {
+        const isBill = activeTab === 'recurring_bills';
+        const sorted = [...data].sort((a, b) => Number(a.due_day) - Number(b.due_day));
+        const activeTotal = monthlyOf(data);
+        return (
+          <div className="flex flex-col gap-4">
+            <div className="flex flex-wrap gap-x-8 gap-y-2 text-sm">
+              <span className="text-text-secondary">Total ativo por mês: <span className={cn('font-semibold', isBill ? 'text-danger' : 'text-accent')}>{brl(activeTotal)}</span></span>
+              <span className="text-text-secondary">{data.filter(r => r.active !== false).length} ativas de {data.length}</span>
+            </div>
+            {/* Desktop */}
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left">
                 <thead>
-                  <tr className="border-b border-border text-sm text-text-secondary">
-                    <th className="pb-4 font-medium">Nome / Descrição</th>
-                    {activeTab === 'categories' && (
-                      <>
-                        <th className="pb-4 font-medium">Tipo</th>
-                        <th className="pb-4 font-medium">Limite de Orçamento</th>
-                      </>
-                    )}
-                    {(activeTab === 'recurring_bills' || activeTab === 'recurring_incomes') && (
-                      <>
-                        <th className="pb-4 font-medium">Valor</th>
-                        <th className="pb-4 font-medium">Vencimento</th>
-                        <th className="pb-4 font-medium">Status</th>
-                      </>
-                    )}
-                    <th className="pb-4 font-medium text-right">Ações</th>
+                  <tr className="border-b border-white/[0.08]">
+                    {['Dia', 'Nome', 'Categoria', isBill ? 'Responsável' : 'Pessoa', 'Status'].map(h => (
+                      <th key={h} className="py-3 pr-4 tag-mono !text-[11px] font-normal">{h}</th>
+                    ))}
+                    <th className="py-3 pr-4 tag-mono !text-[11px] font-normal text-right">Valor</th>
+                    <th className="py-3 tag-mono !text-[11px] font-normal text-right">Ações</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-border">
-                  {data.map((item) => (
-                    <tr key={item.id} className="group hover:bg-neutral-800/30 transition-colors">
-                      <td className="py-4 font-medium">
-                        {item.name}
-                        {(activeTab === 'recurring_bills' || activeTab === 'recurring_incomes') && (
-                          <p className="text-[10px] text-text-secondary uppercase mt-0.5">
-                            {item.categories?.name} • {item.people?.name}
-                          </p>
-                        )}
-                        {activeTab === 'banks' && item.people?.name && (
-                          <p className="text-[10px] text-text-secondary uppercase mt-0.5">
-                            Titular: {item.people?.name}
-                          </p>
-                        )}
+                <tbody>
+                  {sorted.map(item => (
+                    <tr key={item.id} className={cn('group border-b border-white/[0.06] last:border-0 hover:bg-white/[0.03] transition-colors', item.active === false && 'opacity-55')}>
+                      <td className="py-3 pr-4">
+                        <span className="inline-flex flex-col items-center justify-center w-11 h-11 rounded-[12px] bg-white/[0.05] leading-none">
+                          <span className="text-[9px] font-mono text-text-secondary">DIA</span>
+                          <span className="text-base font-semibold">{item.due_day}</span>
+                        </span>
                       </td>
-                      {activeTab === 'categories' && (
-                        <>
-                          <td className="py-4 text-sm">
-                            <span className={cn(
-                              "px-2 py-1 rounded-md text-[10px] uppercase font-bold",
-                              item.type === 'income' ? "bg-accent/10 text-accent" : 
-                              item.type === 'expense' ? "bg-red-500/10 text-red-500" : 
-                              "bg-blue-500/10 text-blue-500"
-                            )}>
-                              {item.type === 'income' ? 'Entrada' : item.type === 'expense' ? 'Saída' : 'Investimento'}
-                            </span>
-                          </td>
-                          <td className="py-4 text-sm font-medium text-text-secondary">
-                            {categoryBudgets[item.id] ? (
-                              <span className="text-accent font-semibold">
-                                R$ {Number(categoryBudgets[item.id]).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                              </span>
-                            ) : (
-                              <span className="text-neutral-500">Sem limite</span>
-                            )}
-                          </td>
-                        </>
-                      )}
-                      {(activeTab === 'recurring_bills' || activeTab === 'recurring_incomes') && (
-                        <>
-                          <td className="py-4 font-bold">R$ {Number(item.amount).toLocaleString('pt-BR')}</td>
-                          <td className="py-4 text-sm">Dia {item.due_day}</td>
-                          <td className="py-4 text-sm">
-                            <span className={cn(
-                              "px-2 py-1 rounded-md text-[10px] uppercase font-bold",
-                              item.active ? "bg-accent/10 text-accent" : "bg-neutral-800 text-text-secondary"
-                            )}>
-                              {item.active ? 'Ativo' : 'Inativo'}
-                            </span>
-                          </td>
-                        </>
-                      )}
-                      <td className="py-4 text-right">
-                        <div className="flex items-center justify-end gap-2 opacity-60 hover:opacity-100 transition-opacity">
-                          <button onClick={() => openEdit(item)} className="p-2 hover:bg-neutral-700 rounded-lg text-text-secondary">
-                            <Edit2 className="w-4 h-4" />
-                          </button>
-                          <button onClick={() => setDeleteConfirmId(item.id)} className="p-2 hover:bg-red-500/10 rounded-lg text-red-500">
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
+                      <td className="py-3 pr-4 text-sm font-medium">{item.name}</td>
+                      <td className="py-3 pr-4 text-sm text-text-secondary">{item.categories?.name || '—'}</td>
+                      <td className="py-3 pr-4 text-sm text-text-secondary">{item.people?.name || '—'}</td>
+                      <td className="py-3 pr-4">
+                        <span className={cn('inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold', item.active ? 'bg-accent/[0.14] text-accent' : 'bg-white/[0.06] text-text-secondary')}>
+                          <span className={cn('w-1.5 h-1.5 rounded-full', item.active ? 'bg-accent' : 'bg-text-secondary')} />
+                          {item.active ? 'Ativo' : 'Inativo'}
+                        </span>
                       </td>
+                      <td className={cn('py-3 pr-4 text-right text-sm font-semibold whitespace-nowrap', isBill ? '' : 'text-accent')}>{isBill ? '− ' : '+ '}{brl(Number(item.amount))}</td>
+                      <td className="py-3"><div className="flex justify-end"><ItemActions item={item} /></div></td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
-          )}
-        </Card>
+            {/* Celular */}
+            <div className="md:hidden flex flex-col">
+              {sorted.map(item => (
+                <div key={item.id} className={cn('group flex items-center gap-3 py-3 border-b border-white/[0.06] last:border-0', item.active === false && 'opacity-55')}>
+                  <span className="inline-flex flex-col items-center justify-center w-11 h-11 rounded-[12px] bg-white/[0.05] leading-none shrink-0">
+                    <span className="text-[9px] font-mono text-text-secondary">DIA</span>
+                    <span className="text-base font-semibold">{item.due_day}</span>
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold truncate">{item.name}</p>
+                    <p className="text-xs text-text-secondary truncate mt-0.5">
+                      {[item.categories?.name, item.people?.name, item.active ? null : 'Inativo'].filter(Boolean).join(' · ')}
+                    </p>
+                  </div>
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    <span className={cn('text-sm font-semibold whitespace-nowrap', isBill ? '' : 'text-accent')}>{isBill ? '− ' : '+ '}{brl(Number(item.amount))}</span>
+                    <ItemActions item={item} />
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      }
+      default:
+        return null;
+    }
+  };
+
+  const activeTabInfo = tabs.find(t => t.id === activeTab);
+
+  return (
+    <SidebarLayout>
+      <div className="flex flex-col gap-4">
+        {/* Cabeçalho */}
+        <header className="flex flex-col gap-2">
+          <span className="self-start inline-flex items-center gap-2 font-mono text-xs uppercase text-text-secondary border border-white/[0.16] rounded-full px-3 py-1">
+            <span className="w-[7px] h-[7px] bg-accent rounded-[2px]" />
+            Cadastros
+          </span>
+          <h1 className="font-display font-semibold text-[30px] sm:text-[40px] leading-[1.04]">
+            A base de tudo, <span className="text-accent font-extrabold">organizada.</span>
+          </h1>
+          <p className="text-text-secondary text-sm">Gerencie as entidades base do seu sistema</p>
+        </header>
+
+        {/* Abas como blocos com contagem */}
+        <section className="grid grid-cols-2 md:grid-cols-3 2xl:grid-cols-6 gap-3">
+          {tabs.map(tab => {
+            const id = tab.id as TabType;
+            const active = activeTab === id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(id)}
+                aria-pressed={active}
+                className={cn(
+                  'card !p-4 text-left flex flex-col gap-3 transition-all cursor-pointer',
+                  active ? '!border-accent/70 ring-1 ring-accent/40' : 'hover:!border-white/[0.18]'
+                )}
+              >
+                <span className="flex items-center justify-between">
+                  <span className={cn('w-9 h-9 rounded-[11px] flex items-center justify-center', active ? 'bg-accent text-on-accent' : 'bg-white/[0.06] text-text-secondary')}>
+                    <tab.icon className="w-4 h-4" />
+                  </span>
+                  <span className="font-display font-semibold text-[24px] leading-none">{countFor(id)}</span>
+                </span>
+                <span>
+                  <span className="block font-semibold text-sm">{tab.name}</span>
+                  <span className="block text-xs text-text-secondary mt-0.5 truncate">{tabHint[id]}</span>
+                </span>
+              </button>
+            );
+          })}
+        </section>
+
+        {error && (
+          <div className="bg-danger/10 border border-danger/20 p-4 rounded-[18px] flex items-center gap-3 text-danger">
+            <AlertCircle className="w-5 h-5" />
+            <div className="flex-1 text-sm">
+              <p className="font-bold">Erro ao carregar dados</p>
+              <p>{error}</p>
+            </div>
+            <button onClick={() => fetchData()} className="p-2 hover:bg-danger/10 rounded-full transition-colors cursor-pointer">
+              <RefreshCcw className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
+        {/* Conteúdo da aba */}
+        <div className="card !p-5 sm:!p-6 flex flex-col gap-5">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="min-w-0 max-w-[640px]">
+              <h2 className="font-semibold text-[22px] flex items-center gap-2.5">
+                {activeTabInfo && <activeTabInfo.icon className="w-5 h-5 text-accent" />}
+                {activeTabInfo?.name}
+              </h2>
+              <p className="text-sm text-text-secondary mt-1">{tabDescription[activeTab]}</p>
+            </div>
+            <button onClick={openNew} className="btn-primary !py-0 h-11 inline-flex items-center gap-1.5 text-sm">
+              <Plus className="w-4 h-4" /> Novo registro
+            </button>
+          </div>
+          {renderContent()}
+        </div>
 
         {/* Delete Confirmation Modal */}
         <Modal 
