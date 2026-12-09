@@ -8,6 +8,7 @@ import Modal from '@/components/ui/modal';
 import { Plus, Edit2, Trash2, Search, Filter, Calendar as CalendarIcon, AlertCircle, RefreshCcw, CreditCard, Upload, Check, AlertTriangle, Info, TrendingDown } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import { format, startOfMonth, endOfMonth } from 'date-fns';
+import { getBillCycle, splitIntoInstallments, installmentDate } from '@/lib/finance';
 import SidebarLayout from '@/components/sidebar-layout';
 
 export default function SaidasPage() {
@@ -79,25 +80,8 @@ export default function SaidasPage() {
     const dueDay = Number(card.due_day) || 10;
     const closingDay = Number(card.closing_day) || (dueDay > 7 ? dueDay - 7 : 1);
     
-    // End of cycle: closing day of the current month
-    const cycleEnd = new Date(year, month, closingDay, 23, 59, 59);
-    // Start of cycle: closing day + 1 of the previous month
-    const cycleStart = new Date(year, month, closingDay + 1, 0, 0, 0);
-    cycleStart.setMonth(cycleStart.getMonth() - 1);
-    
     try {
-      const due = new Date(year, month, dueDay);
-      
-      // Ensure we don't pass an Invalid Date to format
-      if (isNaN(cycleStart.getTime()) || isNaN(cycleEnd.getTime()) || isNaN(due.getTime())) {
-        throw new Error('Calculated date is invalid');
-      }
-      
-      return {
-        start: format(cycleStart, 'yyyy-MM-dd'),
-        end: format(cycleEnd, 'yyyy-MM-dd'),
-        due: format(due, 'yyyy-MM-dd')
-      };
+      return getBillCycle(year, month, closingDay, dueDay);
     } catch (e) {
       console.error('Error formatting cycle dates:', e);
       const fallbackStart = startOfMonth(new Date(year, month, 1));
@@ -503,7 +487,7 @@ export default function SaidasPage() {
       if (!user) return;
 
       const installmentsCount = Number(formData.installments_count) || 1;
-      const amountPerInstallment = Number(formData.amount) / installmentsCount;
+      const installmentAmounts = splitIntoInstallments(Number(formData.amount), installmentsCount);
       // Normalize date to 12:00:00 to avoid timezone shifts
       const dateOnly = formData.date.split('T')[0];
       const baseDate = new Date(dateOnly + 'T12:00:00');
@@ -533,7 +517,7 @@ export default function SaidasPage() {
         if (formData.is_fixed) {
           const { data: rbData, error: rbError } = await supabase.from('recurring_bills').insert([{
             name: formData.description,
-            amount: amountPerInstallment,
+            amount: installmentAmounts[0],
             due_day: baseDate.getDate(),
             category_id: formData.category_id,
             responsible_id: formData.person_id,
@@ -551,17 +535,11 @@ export default function SaidasPage() {
         }
 
         for (let i = 0; i < installmentsCount; i++) {
-          const installmentDate = new Date(baseDate);
-          installmentDate.setMonth(baseDate.getMonth() + i);
-          
-          const year = installmentDate.getFullYear();
-          const month = String(installmentDate.getMonth() + 1).padStart(2, '0');
-          const day = String(installmentDate.getDate()).padStart(2, '0');
-          const finalDate = `${year}-${month}-${day}T12:00:00`;
+          const finalDate = `${installmentDate(baseDate, i)}T12:00:00`;
 
           payloads.push({
             description: installmentsCount > 1 ? `${formData.description} (${i + 1}/${installmentsCount})` : formData.description,
-            amount: amountPerInstallment,
+            amount: installmentAmounts[i],
             date: finalDate,
             category_id: formData.category_id,
             person_id: formData.person_id,
@@ -585,6 +563,19 @@ export default function SaidasPage() {
     } catch (error: any) {
       console.error('Error saving expense:', error);
       setError(handleSupabaseError(error, 'Erro ao salvar saída.'));
+    }
+  };
+
+  const handleConfirmExpensePayment = async (expenseId: string) => {
+    try {
+      const { error } = await supabase
+        .from('expenses')
+        .update({ status: 'paid', date: new Date().toISOString() })
+        .eq('id', expenseId);
+      if (error) throw error;
+      fetchData();
+    } catch (error: any) {
+      setError(handleSupabaseError(error, 'Erro ao confirmar pagamento.'));
     }
   };
 

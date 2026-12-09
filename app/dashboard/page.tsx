@@ -22,6 +22,7 @@ import { StatCard, Card } from '@/components/ui/card';
 import { supabase } from '@/lib/supabase';
 import { handleSupabaseError, formatDate } from '@/lib/utils';
 import { format, startOfMonth, endOfMonth, subMonths, addMonths, subDays } from 'date-fns';
+import { getBillCycle } from '@/lib/finance';
 import { ptBR } from 'date-fns/locale';
 import { 
   BarChart, 
@@ -208,19 +209,6 @@ export default function DashboardPage() {
         throw new Error('Dados críticos não foram carregados corretamente.');
       }
 
-      // Legacy cleanup: delete all installments and card purchases for this user
-      // because they are legacy seed tables and not used by the current creation flow.
-      if (pendingInstallments.length > 0 || allCardPurchases.length > 0) {
-        console.log('Cleaning up legacy seed installments and card purchases...');
-        await Promise.all([
-          supabase.from('installments').delete().eq('user_id', user.id),
-          supabase.from('card_purchases').delete().eq('user_id', user.id)
-        ]);
-        // Trigger a reload of data to reflect the changes
-        setTimeout(() => fetchDashboardData(true), 200);
-        return;
-      }
-
       const isStatementPayment = (e: any) => 
         e.credit_card_id !== null && 
         e.payment_method !== 'Cartão de Crédito' && 
@@ -277,13 +265,7 @@ export default function DashboardPage() {
         
         // Cycle Logic: If closing day is 20, cycle is from 21st of previous month to 20th of current month
         // Example: March 21 to April 20
-        const cycleEnd = new Date(year, month, closingDay, 23, 59, 59);
-        const cycleStart = new Date(year, month, closingDay + 1, 0, 0, 0);
-        // Adjust start to previous month
-        cycleStart.setMonth(cycleStart.getMonth() - 1);
-        
-        const cycleStartStr = format(cycleStart, 'yyyy-MM-dd');
-        const cycleEndStr = format(cycleEnd, 'yyyy-MM-dd');
+        const { start: cycleStartStr, end: cycleEndStr } = getBillCycle(year, month, closingDay, dueDay);
 
         console.log(`DEBUG: Card: ${card.name}, Due: ${dueDay}, Closing: ${closingDay}, Cycle: ${cycleStartStr} to ${cycleEndStr}`);
 

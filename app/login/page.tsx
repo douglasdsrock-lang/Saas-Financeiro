@@ -49,6 +49,8 @@ export default function LoginPage() {
         message = 'E-mail ou senha incorretos. Por favor, verifique seus dados ou cadastre-se.';
       } else if (error.message === 'Email not confirmed') {
         message = 'E-mail não confirmado. Por favor, verifique sua caixa de entrada.';
+      } else if (/failed to fetch|network|load failed/i.test(String(error.message))) {
+        message = 'Não foi possível conectar ao servidor. Verifique sua internet ou se o projeto do Supabase não está pausado.';
       } else {
         message = error.message || message;
       }
