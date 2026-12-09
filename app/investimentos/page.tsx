@@ -34,7 +34,8 @@ export default function InvestimentosPage() {
   const [banks, setBanks] = useState<any[]>([]);
   const [people, setPeople] = useState<any[]>([]);
 
-  const { register, handleSubmit, reset, setValue } = useForm();
+  const { register, handleSubmit, reset, setValue, watch } = useForm();
+  const selectedAssetName = watch('asset_name');
   const cc = useChartColors();
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [selectedHistoryAsset, setSelectedHistoryAsset] = useState<any | null>(null);
@@ -481,6 +482,12 @@ export default function InvestimentosPage() {
               {evolution.length > 1 ? (
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={evolution} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="investFill" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor={cc.invest} stopOpacity={0.5} />
+                        <stop offset="100%" stopColor={cc.invest} stopOpacity={0.06} />
+                      </linearGradient>
+                    </defs>
                     <CartesianGrid vertical={false} stroke={cc.grid} />
                     <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: cc.textSecondary, fontSize: 10 }} interval="preserveStartEnd" minTickGap={16} />
                     <YAxis
@@ -489,7 +496,7 @@ export default function InvestimentosPage() {
                       tickFormatter={(v) => (Math.abs(v) >= 1000 ? `R$ ${Math.round(v / 1000)}k` : `R$ ${Math.round(v)}`)}
                     />
                     <Tooltip {...tooltipStyle} cursor={{ stroke: cc.refLine }} />
-                    <Area type="stepAfter" dataKey="aportado" name="Aportado" stackId="p" stroke={cc.invest} strokeWidth={2} fill={cc.invest} fillOpacity={0.22} />
+                    <Area type="stepAfter" dataKey="aportado" name="Aportado" stackId="p" stroke={cc.invest} strokeWidth={2} fill="url(#investFill)" fillOpacity={1} />
                     <Area type="stepAfter" dataKey="rendimentos" name="Rendimentos" stackId="p" stroke="#00a888" strokeWidth={2} fill="#00a888" fillOpacity={0.3} />
                   </AreaChart>
                 </ResponsiveContainer>
@@ -618,8 +625,8 @@ export default function InvestimentosPage() {
                       <div className="flex justify-between items-start gap-2">
                         <div className="min-w-0">
                           <h4 className="font-semibold text-base truncate" title={asset.asset_name}>{asset.asset_name}</h4>
-                          <div className="flex flex-wrap gap-1.5 items-center text-[11px] text-text-secondary mt-1.5">
-                            <span className="inline-flex items-center gap-1.5 bg-white/[0.05] px-2 py-0.5 rounded-full">
+                          <div className="flex flex-nowrap gap-1.5 items-center text-[11px] text-text-secondary mt-1.5 min-w-0 overflow-hidden">
+                            <span className="inline-flex items-center gap-1.5 bg-white/[0.05] px-2 py-0.5 rounded-full shrink-0">
                               <span className="w-2 h-2 rounded-[3px]" style={{ backgroundColor: catColor(asset.category) }} />
                               {asset.category || 'Sem categoria'}
                             </span>
@@ -645,7 +652,7 @@ export default function InvestimentosPage() {
                           )}
                         </div>
                         <div className="h-1.5 rounded-full bg-white/[0.07] overflow-hidden" title={`${((asset.saldoTotal / (grossBalance || 1)) * 100).toFixed(1)}% do patrimônio`}>
-                          <div className="h-full rounded-full bg-invest" style={{ width: `${Math.max(0, (asset.saldoTotal / maxAssetBalance) * 100)}%` }} />
+                          <div className="h-full rounded-full bg-invest shadow-[0_0_10px_var(--color-invest)]" style={{ width: `${Math.max(0, (asset.saldoTotal / maxAssetBalance) * 100)}%` }} />
                         </div>
                       </div>
 
@@ -660,10 +667,10 @@ export default function InvestimentosPage() {
                         </div>
                       </div>
 
-                      <div className="flex gap-2">
+                      <div className="flex gap-2 mt-auto">
                         <button
                           onClick={() => openNewFor(asset)}
-                          className="flex-1 h-9 bg-invest/[0.12] hover:bg-invest/[0.22] text-invest-text font-semibold rounded-full text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                          className="flex-1 h-9 bg-invest/[0.2] hover:bg-invest/[0.32] text-invest-text font-semibold rounded-full text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
                         >
                           <Plus className="w-3.5 h-3.5" /> Aporte
                         </button>
@@ -842,6 +849,7 @@ export default function InvestimentosPage() {
               <select 
                 className="input-field" 
                 required
+                value={selectedAssetName || ''}
                 onChange={(e) => {
                   const selected = uniqueAssets.find(a => a.asset_name === e.target.value);
                   if (selected) {

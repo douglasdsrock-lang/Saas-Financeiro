@@ -1589,6 +1589,12 @@ export default function DashboardPage() {
                   <div className="h-[240px] w-full">
                     <ResponsiveContainer width="100%" height="100%">
                       <AreaChart data={investSummary.evolution} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                    <defs>
+                      <linearGradient id="investFill" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor={cc.invest} stopOpacity={0.5} />
+                        <stop offset="100%" stopColor={cc.invest} stopOpacity={0.06} />
+                      </linearGradient>
+                    </defs>
                         <CartesianGrid vertical={false} stroke={cc.grid} />
                         <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: cc.textSecondary, fontSize: 10 }} interval="preserveStartEnd" />
                         <YAxis
@@ -1597,7 +1603,7 @@ export default function DashboardPage() {
                           tickFormatter={(v) => (Math.abs(v) >= 1000 ? `R$ ${Math.round(v / 1000)}k` : `R$ ${Math.round(v)}`)}
                         />
                         <Tooltip {...tooltipStyle} cursor={{ stroke: cc.refLine }} />
-                        <Area type="monotone" dataKey="aportado" name="Aportado" stackId="p" stroke={cc.invest} strokeWidth={2} fill={cc.invest} fillOpacity={0.22} />
+                        <Area type="monotone" dataKey="aportado" name="Aportado" stackId="p" stroke={cc.invest} strokeWidth={2} fill="url(#investFill)" fillOpacity={1} />
                         <Area type="monotone" dataKey="rendimentos" name="Rendimentos" stackId="p" stroke="#00a888" strokeWidth={2} fill="#00a888" fillOpacity={0.3} />
                       </AreaChart>
                     </ResponsiveContainer>

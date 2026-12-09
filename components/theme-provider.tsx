@@ -56,7 +56,7 @@ export function useChartColors() {
         surface: '#FFFFFF',
         tooltipBg: 'rgba(255,255,255,0.96)',
         tooltipBorder: 'rgba(22,24,26,0.12)',
-        invest: '#3D7FE8',
+        invest: '#2563EB',
         danger: '#E5484D',
       }
     : {
@@ -73,7 +73,7 @@ export function useChartColors() {
         surface: '#16171C',
         tooltipBg: 'rgba(22,23,28,0.96)',
         tooltipBorder: 'rgba(255,255,255,0.12)',
-        invest: '#5B9DFF',
+        invest: '#3F86FF',
         danger: '#FF5C5C',
       };
 }

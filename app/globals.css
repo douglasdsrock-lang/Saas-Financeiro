@@ -18,8 +18,8 @@
   --color-text-secondary: #A3A8B0;
   --color-muted: #5D6168;
   --color-danger: #FF5C5C;
-  --color-invest: #5B9DFF;
-  --color-invest-text: #7DB2FF;
+  --color-invest: #3F86FF;
+  --color-invest-text: #7AAEFF;
 }
 
 :root {
@@ -33,7 +33,7 @@
   --glass-shadow: rgba(0, 0, 0, 0.35);
   --dot: rgba(255, 255, 255, 0.07);
   --glow-accent: rgba(215, 255, 60, 0.09);
-  --glow-invest: rgba(91, 157, 255, 0.10);
+  --glow-invest: rgba(63, 134, 255, 0.16);
   --scroll-thumb: rgba(255, 255, 255, 0.08);
   --scroll-thumb-hover: rgba(255, 255, 255, 0.18);
 }
@@ -51,8 +51,8 @@
   --color-text-secondary: #5D6168;
   --color-muted: #8A8F96;
   --color-danger: #E5484D;
-  --color-invest: #3D7FE8;
-  --color-invest-text: #2563C9;
+  --color-invest: #2563EB;
+  --color-invest-text: #1D4ED8;
   --color-white: #16181A;
   /* Cinzas escuros usados como fundo em telas antigas viram superfícies claras */
   --color-neutral-700: #DFE0DA;
@@ -70,7 +70,7 @@
   --glass-shadow: rgba(22, 24, 26, 0.06);
   --dot: rgba(22, 24, 26, 0.09);
   --glow-accent: rgba(190, 230, 20, 0.22);
-  --glow-invest: rgba(61, 127, 232, 0.13);
+  --glow-invest: rgba(37, 99, 235, 0.14);
   --scroll-thumb: rgba(22, 24, 26, 0.12);
   --scroll-thumb-hover: rgba(22, 24, 26, 0.25);
 }
