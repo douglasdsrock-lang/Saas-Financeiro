@@ -15,12 +15,17 @@ import {
   TrendingUp
 } from 'lucide-react';
 import {
+  Area,
+  AreaChart,
   Bar,
   BarChart,
   CartesianGrid,
   Cell,
+  ComposedChart,
+  Line,
   Pie,
   PieChart,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -63,8 +68,15 @@ export default function DashboardPage() {
     cardSpending: 0,
     predictedIncome: 0,
     predictedExpense: 0,
-    predictedBalance: 0
+    predictedBalance: 0,
+    totalContributed: 0,
+    totalYield: 0,
+    currentMonthYield: 0
   });
+  const [investSummary, setInvestSummary] = useState<{ allocation: any[]; topAssets: any[]; evolution: any[] }>({
+    allocation: [], topAssets: [], evolution: []
+  });
+  const [historyData, setHistoryData] = useState<any[]>([]);
 
   const [chartData, setChartData] = useState<any[]>([]);
   const [projectionData, setProjectionData] = useState<any[]>([]);
@@ -116,6 +128,10 @@ export default function DashboardPage() {
       const prevStartStr = format(prevStart, 'yyyy-MM-dd');
       const prevEndStr = format(prevEnd, 'yyyy-MM-dd');
       
+      // Histórico: 12 meses até o mês exibido
+      const histStart = startOfMonth(subMonths(currentDate, 11));
+      const histStartStr = format(histStart, 'yyyy-MM-dd');
+
       // Fetch expenses from the previous month to cover credit card cycles
       const extendedStartStr = format(subDays(start, 45), 'yyyy-MM-dd');
 
@@ -148,12 +164,14 @@ export default function DashboardPage() {
         categories,
         budgetsData,
         prevIncomes,
-        prevExpenses
+        prevExpenses,
+        histIncomes,
+        histExpenses
       ] = await Promise.all([
         fetchTable('incomes', supabase.from('incomes').select('*').eq('user_id', user.id).gte('date', startStr).lte('date', endStr)),
         fetchTable('paid_expenses', supabase.from('expenses').select('*, categories(name)').eq('user_id', user.id).eq('status', 'paid').gte('date', extendedStartStr)),
         fetchTable('pending_expenses', supabase.from('expenses').select('*, categories(name)').eq('user_id', user.id).eq('status', 'pending')),
-        fetchTable('investments', supabase.from('investments').select('*').eq('user_id', user.id)),
+        fetchTable('investments', supabase.from('investments').select('*, categories(name)').eq('user_id', user.id)),
         fetchTable('recurring_bills', supabase.from('recurring_bills').select('*, categories(name)').eq('user_id', user.id).eq('active', true)),
         fetchTable('recurring_incomes', supabase.from('recurring_incomes').select('*, categories(name)').eq('user_id', user.id).eq('active', true)),
         fetchTable('credit_cards', supabase.from('credit_cards').select('*').eq('user_id', user.id)),
@@ -163,7 +181,9 @@ export default function DashboardPage() {
         fetchTable('categories', supabase.from('categories').select('*').eq('type', 'expense').eq('user_id', user.id)),
         fetchTable('category_budgets', supabase.from('category_budgets').select('*').eq('user_id', user.id)),
         fetchTable('prev_incomes', supabase.from('incomes').select('amount, status').eq('user_id', user.id).gte('date', prevStartStr).lte('date', prevEndStr)),
-        fetchTable('prev_expenses', supabase.from('expenses').select('amount, payment_method, credit_card_id').eq('user_id', user.id).eq('status', 'paid').gte('date', prevStartStr).lte('date', prevEndStr))
+        fetchTable('prev_expenses', supabase.from('expenses').select('amount, payment_method, credit_card_id').eq('user_id', user.id).eq('status', 'paid').gte('date', prevStartStr).lte('date', prevEndStr)),
+        fetchTable('hist_incomes', supabase.from('incomes').select('amount, date, status').eq('user_id', user.id).gte('date', histStartStr).lte('date', endStr)),
+        fetchTable('hist_expenses', supabase.from('expenses').select('amount, date, payment_method').eq('user_id', user.id).eq('status', 'paid').gte('date', histStartStr).lte('date', endStr))
       ]);
 
       // Auto-migration from localStorage to Supabase
@@ -453,19 +473,87 @@ export default function DashboardPage() {
       });
       const totalPaidExpense = cashBasisExpenses.reduce((sum: number, i: any) => sum + Number(i.amount), 0);
       
-      const totalInvestedAllTime = investments.reduce((sum: number, i: any) => sum + Number(i.amount), 0);
-      const currentMonthInvested = investments
-        .filter((i: any) => {
-          const dateStr = i.date.split('T')[0];
-          return dateStr >= startStr && dateStr <= endStr;
-        })
-        .reduce((sum: number, i: any) => sum + Number(i.amount), 0);
+      // Investimentos: aporte entra, resgate sai, rendimento só aumenta o patrimônio (não mexe no caixa)
+      const invCash = (i: any) =>
+        i.type === 'resgate' ? -Number(i.amount) : i.type === 'rendimento' ? 0 : Number(i.amount);
+      const invYield = (i: any) => (i.type === 'rendimento' ? Number(i.amount) : 0);
+      const invDate = (i: any) => String(i.date || '').split('T')[0];
+      const isCardPayment = (e: any) => e.payment_method === 'Cartão de Crédito' || e.payment_method === 'Cartão de crédito';
+
+      const totalContributed = investments.reduce((sum: number, i: any) => sum + invCash(i), 0);
+      const totalYield = investments.reduce((sum: number, i: any) => sum + invYield(i), 0);
+      const totalInvestedAllTime = totalContributed + totalYield;
+      const monthInvestments = investments.filter((i: any) => invDate(i) >= startStr && invDate(i) <= endStr);
+      const currentMonthInvested = monthInvestments.reduce((sum: number, i: any) => sum + invCash(i), 0);
+      const currentMonthYield = monthInvestments.reduce((sum: number, i: any) => sum + invYield(i), 0);
+
+      // Alocação por categoria e maiores ativos (saldo = aportes − resgates + rendimentos)
+      const byCategory: Record<string, number> = {};
+      const byAsset: Record<string, { name: string; category: string; value: number }> = {};
+      investments.forEach((i: any) => {
+        const v = invCash(i) + invYield(i);
+        const cat = i.categories?.name || 'Outros';
+        byCategory[cat] = (byCategory[cat] || 0) + v;
+        const asset = i.asset_name || 'Sem nome';
+        if (!byAsset[asset]) byAsset[asset] = { name: asset, category: cat, value: 0 };
+        byAsset[asset].value += v;
+      });
+      const allocation = Object.entries(byCategory)
+        .map(([name, value]) => ({ name, value }))
+        .filter(c => c.value > 0.005)
+        .sort((a, b) => b.value - a.value);
+      const topAssets = Object.values(byAsset)
+        .filter(a => a.value > 0.005)
+        .sort((a, b) => b.value - a.value)
+        .slice(0, 5);
+
+      // Evolução do patrimônio: até 12 meses, acumulado desde o primeiro lançamento
+      const firstInvDate = investments.map(invDate).filter(Boolean).sort()[0];
+      const evolution: any[] = [];
+      if (firstInvDate) {
+        const firstMonth = startOfMonth(new Date(firstInvDate + 'T12:00:00'));
+        let m = firstMonth > histStart ? firstMonth : histStart;
+        while (m <= start) {
+          const mEnd = format(endOfMonth(m), 'yyyy-MM-dd');
+          const upTo = investments.filter((i: any) => invDate(i) <= mEnd);
+          evolution.push({
+            name: format(m, 'MMM yy', { locale: ptBR }).replace('.', '').toUpperCase(),
+            aportado: upTo.reduce((s: number, i: any) => s + invCash(i), 0),
+            rendimentos: upTo.reduce((s: number, i: any) => s + invYield(i), 0)
+          });
+          m = addMonths(m, 1);
+        }
+      }
+      setInvestSummary({ allocation, topAssets, evolution });
+
+      // Histórico realizado dos últimos 12 meses (regime de caixa, igual ao saldo do mês)
+      const history = Array.from({ length: 12 }, (_, k) => {
+        const m = addMonths(histStart, k);
+        const key = format(m, 'yyyy-MM');
+        const entradas = histIncomes
+          .filter((i: any) => i.status !== 'pending' && String(i.date).startsWith(key))
+          .reduce((s: number, i: any) => s + Number(i.amount), 0);
+        const saidas = histExpenses
+          .filter((e: any) => String(e.date).startsWith(key) && !isCardPayment(e))
+          .reduce((s: number, e: any) => s + Number(e.amount), 0);
+        const investido = investments
+          .filter((i: any) => invDate(i).startsWith(key))
+          .reduce((s: number, i: any) => s + invCash(i), 0);
+        return {
+          name: format(m, 'MMM', { locale: ptBR }).replace('.', '').toUpperCase(),
+          label: format(m, "MMMM 'de' yyyy", { locale: ptBR }),
+          entradas, saidas, investido,
+          sobra: entradas > 0 || saidas > 0 ? entradas - saidas : null,
+          current: k === 11
+        };
+      });
+      setHistoryData(history);
       const balance = totalIncome - totalPaidExpense - currentMonthInvested;
 
       // Predicted values:
-      // totalPaidExpense includes paid expenses (both card and non-card).
+      // totalPaidExpense is cash basis: it excludes credit-card purchases (they hit cash when the bill is paid).
       // pendingCardTotal includes ONLY unpaid card bills for the current cycle.
-      // We need: totalPaidExpense + (pendingCardTotal - paidCardExpensesInCycle) + unpaidBillsTotal + pendingNonCardTotal
+      // We need: totalPaidExpense + pendingCardTotal + unpaidBillsTotal + pendingNonCardTotal
       
       const unpaidBillsTotal = unpaidRecurringBills.reduce((sum: number, b: any) => sum + Number(b.amount), 0);
       const pendingNonCardTotal = currentPendingNonCard.reduce((sum: number, e: any) => sum + Number(e.amount), 0);
@@ -474,7 +562,9 @@ export default function DashboardPage() {
 
       const predictedIncome = totalIncome + unpaidIncomesTotal + pendingIncomesTotal;
       
-      const predictedExpense = totalPaidExpense + (pendingCardTotal - paidCardExpensesInCycle) + unpaidBillsTotal + pendingNonCardTotal;
+      // totalPaidExpense já exclui compras no cartão (regime de caixa), então a fatura em aberto entra inteira.
+      // Antes subtraía as compras "pagas" do ciclo e a fatura sumia da previsão.
+      const predictedExpense = totalPaidExpense + pendingCardTotal + unpaidBillsTotal + pendingNonCardTotal;
       const predictedBalance = predictedIncome - predictedExpense - currentMonthInvested;
 
       console.log('fetchDashboardData: Totals calculated', {
@@ -494,7 +584,10 @@ export default function DashboardPage() {
         cardSpending: totalCardSpending,
         predictedIncome,
         predictedExpense,
-        predictedBalance
+        predictedBalance,
+        totalContributed,
+        totalYield,
+        currentMonthYield
       });
 
       // Process Chart Data (Daily) - Only paid expenses
@@ -502,7 +595,8 @@ export default function DashboardPage() {
       const dailyData = Array.from({ length: daysInMonth }, (_, i) => ({
         day: i + 1,
         entradas: 0,
-        saidas: 0
+        saidas: 0,
+        investido: 0
       }));
 
       paidIncomes.forEach((i: any) => {
@@ -513,6 +607,11 @@ export default function DashboardPage() {
       cashBasisExpenses.forEach((i: any) => {
         const day = parseInt(i.date.split('T')[0].split('-')[2], 10);
         if (dailyData[day - 1]) dailyData[day - 1].saidas += Number(i.amount);
+      });
+
+      monthInvestments.forEach((i: any) => {
+        const day = parseInt(invDate(i).split('-')[2], 10);
+        if (dailyData[day - 1]) dailyData[day - 1].investido += invCash(i);
       });
 
       setChartData(dailyData);
@@ -943,6 +1042,52 @@ export default function DashboardPage() {
   const balanceForecast = stats.predictedBalance;
   const when = isThisMonth ? 'este mês' : `em ${format(currentDate, 'MMMM', { locale: ptBR })}`;
 
+  // Fluxo do mês: o que já entrou/saiu + o que está agendado, acumulado dia a dia
+  const daysInView = chartData.length;
+  const monthKey = format(currentDate, 'yyyy-MM');
+  const nowKey = format(new Date(), 'yyyy-MM');
+  const todayDay = isThisMonth ? new Date().getDate() : monthKey < nowKey ? daysInView : 0;
+  const scheduled = new Array(daysInView).fill(0);
+  agenda.forEach(a => {
+    if (!daysInView) return;
+    const key = a.date.slice(0, 7);
+    let idx = key < monthKey ? 0 : key > monthKey ? daysInView - 1 : Number(a.date.slice(8, 10)) - 1;
+    // Pendência atrasada no mês atual: entra a partir de amanhã
+    if (isThisMonth) idx = Math.min(daysInView - 1, Math.max(idx, todayDay));
+    scheduled[idx] += a.receive ? a.amount : -a.amount;
+  });
+  let realAcc = 0;
+  let totalAcc = 0;
+  const flowData = chartData.map((d: any, i: number) => {
+    const day = i + 1;
+    const realDelta = d.entradas - d.saidas - (d.investido || 0);
+    realAcc += realDelta;
+    totalAcc += realDelta + scheduled[i];
+    return {
+      day,
+      realizado: day <= todayDay ? realAcc : null,
+      previsto: day > todayDay ? totalAcc : day === todayDay ? realAcc : null,
+      saldo: day <= todayDay ? realAcc : totalAcc
+    };
+  });
+  const flowEnd = flowData.length ? flowData[flowData.length - 1].saldo : 0;
+  const flowMin = flowData.reduce((m: any, d: any) => (m === null || d.saldo < m.saldo ? d : m), null as any);
+  const flowTicks = flowData.filter((d: any) => d.day === 1 || d.day % 5 === 0).map((d: any) => d.day);
+
+  // Investimentos
+  const yieldPct = stats.totalContributed > 0 ? (stats.totalYield / stats.totalContributed) * 100 : 0;
+  const allocTop = investSummary.allocation.slice(0, 6).map((c: any, i: number) => ({ ...c, color: CHART_COLORS[i] }));
+  const allocRest = investSummary.allocation.slice(6);
+  const allocation = allocRest.length
+    ? [...allocTop, { name: 'Outros', value: allocRest.reduce((s: number, c: any) => s + c.value, 0), color: CHART_OTHER }]
+    : allocTop;
+  const allocTotal = allocation.reduce((s: number, c: any) => s + c.value, 0);
+  const maxAsset = Math.max(1, ...investSummary.topAssets.map((a: any) => a.value));
+
+  // Histórico 12 meses
+  const histWithData = historyData.filter((h: any) => h.entradas > 0 || h.saidas > 0);
+  const avg = (k: string) => (histWithData.length ? histWithData.reduce((s: number, h: any) => s + (h[k] || 0), 0) / histWithData.length : 0);
+
   const tooltipStyle = {
     contentStyle: { backgroundColor: '#16171C', border: '1px solid rgba(255,255,255,0.12)', borderRadius: 12, fontSize: 12 },
     itemStyle: { color: '#F4F5EF' },
@@ -1062,13 +1207,85 @@ export default function DashboardPage() {
             <div className="h-1.5 rounded-full bg-white/[0.07]">
               <div className="h-full rounded-full bg-invest" style={{ width: `${Math.min(100, investPct)}%` }} />
             </div>
-            <span className="text-xs text-text-secondary">{investPct}% da renda · total investido {brl(stats.totalInvested, 0)}</span>
+            <span className="text-xs text-text-secondary">
+              {investPct}% da renda{stats.currentMonthYield > 0 ? ` · rendeu ${brl(stats.currentMonthYield)}` : ''} · patrimônio {brl(stats.totalInvested, 0)}
+            </span>
           </div>
         </section>
 
         <section className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+          {/* Fluxo do mês */}
+          <div className="card xl:col-span-7 2xl:col-span-8 flex flex-col gap-4">
+            <div className="flex flex-wrap justify-between items-start gap-4">
+              <div>
+                <h2 className="font-semibold text-[22px]">Fluxo do mês</h2>
+                <p className="text-xs text-text-secondary mt-1">Saldo acumulado dia a dia: o que já aconteceu + o que está agendado</p>
+              </div>
+              <div className="flex flex-wrap gap-5">
+                {flowMin && (
+                  <div className="text-right">
+                    <div className="tag-mono !text-[10px]">Dia mais apertado</div>
+                    <div className={`text-sm font-semibold ${flowMin.saldo < 0 ? 'text-danger' : ''}`}>
+                      Dia {flowMin.day}: {brl(flowMin.saldo)}
+                    </div>
+                  </div>
+                )}
+                <div className="text-right">
+                  <div className="tag-mono !text-[10px]">Fim do mês</div>
+                  <div className={`text-sm font-semibold ${flowEnd < 0 ? 'text-danger' : 'text-accent'}`}>{brl(flowEnd)}</div>
+                </div>
+              </div>
+            </div>
+            <div className="flex gap-4 text-xs text-text-secondary -mt-1">
+              <span className="flex items-center gap-1.5"><span className="w-4 h-0.5 bg-accent" />Realizado</span>
+              <span className="flex items-center gap-1.5"><span className="w-4 border-t-2 border-dashed border-accent" />Agendado</span>
+            </div>
+            <div className="h-[260px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <AreaChart data={flowData} margin={{ top: 10, right: 8, left: 0, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="flowFill" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#D7FF3C" stopOpacity={0.28} />
+                      <stop offset="100%" stopColor="#D7FF3C" stopOpacity={0} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid vertical={false} stroke="rgba(255,255,255,0.06)" />
+                  <XAxis
+                    dataKey="day" axisLine={false} tickLine={false} ticks={flowTicks}
+                    tick={{ fill: '#A3A8B0', fontSize: 11 }}
+                  />
+                  <YAxis
+                    axisLine={false} tickLine={false} width={60}
+                    tick={{ fill: '#A3A8B0', fontSize: 11 }}
+                    tickFormatter={(v) => (Math.abs(v) >= 1000 ? `R$ ${Math.round(v / 1000)}k` : `R$ ${Math.round(v)}`)}
+                  />
+                  <ReferenceLine y={0} stroke="rgba(255,255,255,0.25)" />
+                  {isThisMonth && (
+                    <ReferenceLine
+                      x={todayDay} stroke="rgba(255,255,255,0.35)" strokeDasharray="3 3"
+                      label={{ value: 'HOJE', position: 'insideTopRight', fill: '#A3A8B0', fontSize: 10 }}
+                    />
+                  )}
+                  <Tooltip
+                    {...tooltipStyle}
+                    labelFormatter={(l: any) => `Dia ${l}`}
+                    cursor={{ stroke: 'rgba(255,255,255,0.2)' }}
+                  />
+                  <Area
+                    type="stepAfter" dataKey="realizado" name="Realizado" stroke="#D7FF3C" strokeWidth={2}
+                    fill="url(#flowFill)" connectNulls={false} dot={false} activeDot={{ r: 4 }}
+                  />
+                  <Area
+                    type="stepAfter" dataKey="previsto" name="Agendado" stroke="#D7FF3C" strokeWidth={2}
+                    strokeDasharray="6 4" fill="#D7FF3C" fillOpacity={0.06} connectNulls={false} dot={false} activeDot={{ r: 4 }}
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+
           {/* Projeção */}
-          <div className="card xl:col-span-8 flex flex-col gap-4">
+          <div className="card xl:col-span-7 2xl:col-span-8 flex flex-col gap-4">
             <div className="flex flex-wrap justify-between items-start gap-3">
               <div>
                 <h2 className="font-semibold text-[22px]">Projeção dos próximos meses</h2>
@@ -1106,7 +1323,7 @@ export default function DashboardPage() {
           </div>
 
           {/* A pagar e receber */}
-          <div className="card xl:col-span-4 xl:row-span-2 flex flex-col gap-3 xl:self-stretch">
+          <div className="card xl:col-span-5 xl:col-start-8 2xl:col-span-4 2xl:col-start-9 xl:row-span-3 xl:row-start-1 flex flex-col gap-3 xl:self-stretch">
             <div className="flex justify-between items-baseline gap-3">
               <h2 className="font-semibold text-[22px]">A pagar e receber</h2>
               <span className="text-xs text-text-secondary">{agenda.length} {agenda.length === 1 ? 'item' : 'itens'}</span>
@@ -1124,7 +1341,8 @@ export default function DashboardPage() {
             {agenda.length === 0 ? (
               <p className="text-sm text-text-secondary py-6">Tudo em dia neste mês.</p>
             ) : (
-              <div className="flex flex-col flex-1 min-h-0 max-h-[640px] xl:max-h-[760px] overflow-y-auto -mr-2 pr-2">
+              <div className="relative flex-1 min-h-[420px]">
+              <div className="absolute inset-0 flex flex-col overflow-y-auto -mr-2 pr-2">
                 {agenda.map(item => {
                   const late = item.date < todayStr;
                   const [y, m, d] = item.date.split('-');
@@ -1156,11 +1374,12 @@ export default function DashboardPage() {
                   );
                 })}
               </div>
+              </div>
             )}
           </div>
 
           {/* Gastos por categoria */}
-          <div className="card xl:col-span-8 flex flex-col gap-5">
+          <div className="card xl:col-span-7 2xl:col-span-8 flex flex-col gap-5">
             <div className="flex flex-wrap justify-between items-baseline gap-3">
               <h2 className="font-semibold text-[22px]">Gastos por categoria</h2>
               <span className="tag-mono">Inclui faturas do ciclo e contas previstas</span>
@@ -1222,6 +1441,184 @@ export default function DashboardPage() {
                     </button>
                   )}
                 </div>
+              </div>
+            )}
+          </div>
+
+          {/* Patrimônio investido */}
+          <div className="card xl:col-span-12 flex flex-col gap-5">
+            <div className="flex flex-wrap justify-between items-baseline gap-3">
+              <div>
+                <h2 className="font-semibold text-[22px] flex items-center gap-2.5">
+                  <span className="w-2.5 h-2.5 rounded-[3px] bg-invest" />Patrimônio investido
+                </h2>
+                <p className="text-xs text-text-secondary mt-1">Aportes − resgates + rendimentos, em todos os ativos</p>
+              </div>
+              <Link href="/investimentos" className="text-[13px] font-medium text-invest-text hover:text-foreground">Ver investimentos</Link>
+            </div>
+            {investSummary.allocation.length === 0 ? (
+              <p className="text-sm text-text-secondary py-4">
+                Nenhum investimento registrado. Lance aportes em <Link href="/investimentos" className="text-invest-text hover:underline">Investimentos</Link> para acompanhar o patrimônio aqui.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-12 gap-6 xl:gap-8">
+                {/* Números + alocação */}
+                <div className="xl:col-span-4 flex flex-col gap-5">
+                  <div>
+                    <div className="tag-mono">Saldo bruto</div>
+                    <div className="font-display font-semibold text-[38px] leading-tight tracking-tight text-invest-text">{brl(stats.totalInvested)}</div>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="rounded-xl bg-white/[0.04] px-2.5 py-2 min-w-0">
+                      <div className="tag-mono !text-[10px] truncate">Aportado</div>
+                      <div className="text-[13px] font-semibold whitespace-nowrap">{brl(stats.totalContributed, 0)}</div>
+                    </div>
+                    <div className="rounded-xl bg-white/[0.04] px-2.5 py-2 min-w-0">
+                      <div className="tag-mono !text-[10px] truncate">Rendimentos</div>
+                      <div className="text-[13px] font-semibold whitespace-nowrap">{stats.totalYield >= 0 ? '+ ' : '− '}{brl(Math.abs(stats.totalYield), 0)}</div>
+                    </div>
+                    <div className="rounded-xl bg-white/[0.04] px-2.5 py-2 min-w-0">
+                      <div className="tag-mono !text-[10px] truncate">Rentab.</div>
+                      <div className={`text-[13px] font-semibold whitespace-nowrap ${yieldPct < 0 ? 'text-danger' : ''}`}>{yieldPct.toFixed(1).replace('.', ',')}%</div>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-[132px_minmax(0,1fr)] gap-4 items-center">
+                    <div className="h-[132px]">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie data={allocation} innerRadius={42} outerRadius={62} paddingAngle={2} dataKey="value" stroke="#16171C" strokeWidth={2}>
+                            {allocation.map((c: any) => <Cell key={c.name} fill={c.color} />)}
+                          </Pie>
+                          <Tooltip {...tooltipStyle} />
+                        </PieChart>
+                      </ResponsiveContainer>
+                    </div>
+                    <div className="flex flex-col gap-2">
+                      {allocation.map((c: any) => (
+                        <div key={c.name} className="flex justify-between gap-2 text-[13px]">
+                          <span className="flex items-center gap-2 min-w-0">
+                            <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: c.color }} />
+                            <span className="truncate">{c.name}</span>
+                          </span>
+                          <span className="text-text-secondary whitespace-nowrap">
+                            {allocTotal > 0 ? `${((c.value / allocTotal) * 100).toFixed(0)}%` : '—'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Evolução */}
+                <div className="xl:col-span-5 flex flex-col gap-3 lg:order-3 xl:order-none lg:col-span-2 xl:col-span-5">
+                  <div className="flex flex-wrap justify-between items-baseline gap-3">
+                    <span className="text-sm font-semibold">Evolução do patrimônio</span>
+                    <div className="flex gap-4 text-xs text-text-secondary">
+                      <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-[3px] bg-invest" />Aportado</span>
+                      <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-[3px]" style={{ backgroundColor: '#00a888' }} />Rendimentos</span>
+                    </div>
+                  </div>
+                  <div className="h-[240px] w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <AreaChart data={investSummary.evolution} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                        <CartesianGrid vertical={false} stroke="rgba(255,255,255,0.06)" />
+                        <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#A3A8B0', fontSize: 10 }} interval="preserveStartEnd" />
+                        <YAxis
+                          axisLine={false} tickLine={false} width={60}
+                          tick={{ fill: '#A3A8B0', fontSize: 11 }}
+                          tickFormatter={(v) => (Math.abs(v) >= 1000 ? `R$ ${Math.round(v / 1000)}k` : `R$ ${Math.round(v)}`)}
+                        />
+                        <Tooltip {...tooltipStyle} cursor={{ stroke: 'rgba(255,255,255,0.2)' }} />
+                        <Area type="monotone" dataKey="aportado" name="Aportado" stackId="p" stroke="#5B9DFF" strokeWidth={2} fill="#5B9DFF" fillOpacity={0.22} />
+                        <Area type="monotone" dataKey="rendimentos" name="Rendimentos" stackId="p" stroke="#00a888" strokeWidth={2} fill="#00a888" fillOpacity={0.3} />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+
+                {/* Maiores ativos */}
+                <div className="xl:col-span-3 flex flex-col gap-3">
+                  <span className="text-sm font-semibold">Maiores ativos</span>
+                  {investSummary.topAssets.map((a: any) => (
+                    <div key={a.name} className="flex flex-col gap-1.5">
+                      <div className="flex justify-between gap-2 text-[13px]">
+                        <span className="min-w-0">
+                          <span className="font-medium truncate block">{a.name}</span>
+                          <span className="text-[11px] text-text-secondary">{a.category}</span>
+                        </span>
+                        <span className="font-semibold whitespace-nowrap">{brl(a.value, 0)}</span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-white/[0.07] overflow-hidden">
+                        <div className="h-full rounded-full bg-invest" style={{ width: `${(a.value / maxAsset) * 100}%` }} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Histórico 12 meses */}
+          <div className="card xl:col-span-12 flex flex-col gap-4">
+            <div className="flex flex-wrap justify-between items-start gap-4">
+              <div>
+                <h2 className="font-semibold text-[22px]">Últimos 12 meses</h2>
+                <p className="text-xs text-text-secondary mt-1">Só o que foi marcado como pago ou recebido</p>
+              </div>
+              {histWithData.length > 0 && (
+                <div className="flex flex-wrap gap-5 text-right">
+                  <div>
+                    <div className="tag-mono !text-[10px]">Média entradas</div>
+                    <div className="text-sm font-semibold text-accent">{brl(avg('entradas'), 0)}</div>
+                  </div>
+                  <div>
+                    <div className="tag-mono !text-[10px]">Média saídas</div>
+                    <div className="text-sm font-semibold">{brl(avg('saidas'), 0)}</div>
+                  </div>
+                  <div>
+                    <div className="tag-mono !text-[10px]">Média sobra</div>
+                    <div className={`text-sm font-semibold ${avg('sobra') < 0 ? 'text-danger' : ''}`}>{brl(avg('sobra'), 0)}</div>
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="flex gap-4 text-xs text-text-secondary -mt-1">
+              <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-[3px] bg-accent" />Entradas</span>
+              <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-[3px] bg-muted" />Saídas</span>
+              <span className="flex items-center gap-1.5"><span className="w-4 h-0.5 bg-foreground" />Sobra (entradas − saídas)</span>
+            </div>
+            {histWithData.length === 0 ? (
+              <p className="text-sm text-text-secondary py-6">Nenhum lançamento pago ou recebido nos últimos 12 meses.</p>
+            ) : (
+              <div className="h-[280px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={historyData} margin={{ top: 10, right: 8, left: 0, bottom: 0 }} barGap={3}>
+                    <CartesianGrid vertical={false} stroke="rgba(255,255,255,0.06)" />
+                    <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: '#A3A8B0', fontSize: 11 }} interval={0} />
+                    <YAxis
+                      axisLine={false} tickLine={false} width={60}
+                      tick={{ fill: '#A3A8B0', fontSize: 11 }}
+                      tickFormatter={(v) => (Math.abs(v) >= 1000 ? `R$ ${Math.round(v / 1000)}k` : `R$ ${Math.round(v)}`)}
+                    />
+                    <ReferenceLine y={0} stroke="rgba(255,255,255,0.25)" />
+                    <Tooltip
+                      {...tooltipStyle}
+                      labelFormatter={(_: any, p: any) => p?.[0]?.payload?.label || ''}
+                      cursor={{ fill: 'rgba(255,255,255,0.03)' }}
+                    />
+                    <Bar dataKey="entradas" name="Entradas" radius={[4, 4, 0, 0]} maxBarSize={28}>
+                      {historyData.map((h: any, i: number) => (
+                        <Cell key={`hin-${i}`} fill="#D7FF3C" fillOpacity={h.current ? 1 : 0.6} />
+                      ))}
+                    </Bar>
+                    <Bar dataKey="saidas" name="Saídas" radius={[4, 4, 0, 0]} maxBarSize={28}>
+                      {historyData.map((h: any, i: number) => (
+                        <Cell key={`hout-${i}`} fill={h.current ? '#A3A8B0' : '#5D6168'} />
+                      ))}
+                    </Bar>
+                    <Line type="monotone" dataKey="sobra" name="Sobra" connectNulls={false} stroke="#F4F5EF" strokeWidth={2} dot={{ r: 3, fill: '#F4F5EF', strokeWidth: 0 }} activeDot={{ r: 5 }} />
+                  </ComposedChart>
+                </ResponsiveContainer>
               </div>
             )}
           </div>
