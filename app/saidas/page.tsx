@@ -13,6 +13,7 @@ import { useForm } from 'react-hook-form';
 import { format, startOfMonth, endOfMonth } from 'date-fns';
 import { getBillCycle, splitIntoInstallments, installmentDate } from '@/lib/finance';
 import SidebarLayout from '@/components/sidebar-layout';
+import { toast } from '@/components/toast';
 
 // Mesma paleta categórica do dashboard (validada no fundo escuro); vermelho fica reservado para alerta
 const CAT_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef'];
@@ -227,10 +228,10 @@ export default function SaidasPage() {
       if (error) throw error;
       setSelectedExpenseIds([]);
       await fetchData();
-      alert('Despesas marcadas como pagas com sucesso!');
+      toast.success('Despesas marcadas como pagas com sucesso!');
     } catch (err: any) {
       console.error('Error bulk updating expenses:', err);
-      alert(`Erro ao atualizar despesas: ${err.message}`);
+      toast.error(`Erro ao atualizar despesas: ${err.message}`);
     }
   };
 
@@ -244,10 +245,10 @@ export default function SaidasPage() {
       setSelectedExpenseIds([]);
       setIsBulkDeleteConfirmOpen(false);
       await fetchData();
-      alert('Despesas excluídas com sucesso!');
+      toast.success('Despesas excluídas com sucesso!');
     } catch (err: any) {
       console.error('Error bulk deleting expenses:', err);
-      alert(`Erro ao excluir despesas: ${err.message}`);
+      toast.error(`Erro ao excluir despesas: ${err.message}`);
     }
   };
 
@@ -442,13 +443,13 @@ export default function SaidasPage() {
   const handleConfirmImport = async () => {
     const itemsToImport = parsedTransactions.filter(t => t.checked);
     if (itemsToImport.length === 0) {
-      alert('Nenhuma transação selecionada para importação.');
+      toast.info('Nenhuma transação selecionada para importação.');
       return;
     }
     
     const missingCategory = itemsToImport.some(t => !t.category_id);
     if (missingCategory) {
-      alert('Por favor, selecione a categoria para todas as transações marcadas.');
+      toast.info('Por favor, selecione a categoria para todas as transações marcadas.');
       return;
     }
     
@@ -479,7 +480,7 @@ export default function SaidasPage() {
       setParsedTransactions([]);
       setImportStep('upload');
       await fetchData();
-      alert(`${payloads.length} transações importadas com sucesso!`);
+      toast.success(`${payloads.length} transações importadas com sucesso!`);
     } catch (err: any) {
       console.error('Error importing:', err);
       setImportError(err.message || 'Erro ao realizar a importação no banco de dados.');
@@ -693,6 +694,9 @@ export default function SaidasPage() {
     </span>
   );
 
+  // Primeira carga: mostra barras piscando em vez de "R$ 0"
+  const firstLoad = loading && data.length === 0;
+
   return (
     <SidebarLayout>
       <div className="flex flex-col gap-4">
@@ -704,7 +708,9 @@ export default function SaidasPage() {
               Saídas
             </span>
             <h1 className="font-display font-semibold text-[30px] sm:text-[40px] leading-[1.04]">
-              {data.length === 0 && !loading ? 'Nenhum gasto no período.' : (
+              {data.length === 0 && !loading ? 'Nenhum gasto no período.' : firstLoad ? (
+                <span className="skeleton inline-block align-middle w-[min(320px,70vw)] h-[0.85em] rounded-[12px]" aria-label="Carregando" />
+              ) : (
                 <>
                   <span className="font-extrabold">{brl(total, 0)}</span>
                   {selectedCard ? ` na fatura ${selectedCard.name}.` : isCardTab ? ' no cartão.' : ' em outros gastos.'}
@@ -843,26 +849,26 @@ export default function SaidasPage() {
         <section className="grid grid-cols-2 xl:grid-cols-4 gap-4">
           <div className="card !p-5 flex flex-col gap-2">
             <span className="tag-mono flex items-center gap-2"><TrendingDown className="w-3.5 h-3.5 text-danger" />Total</span>
-            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{brl(total)}</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{firstLoad ? <span className="skeleton inline-block w-28 h-[0.9em] rounded-lg align-middle" /> : <>{brl(total)}</>}</span>
             <span className="text-xs text-text-secondary">{data.length} {data.length === 1 ? 'lançamento' : 'lançamentos'}{installmentsCount > 0 ? ` · ${installmentsCount} parcela${installmentsCount > 1 ? 's' : ''}` : ''}</span>
           </div>
           <div className="card !p-5 flex flex-col gap-2">
             <span className="tag-mono flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-accent" />Pago</span>
-            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{brl(paidTotal)}</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{firstLoad ? <span className="skeleton inline-block w-28 h-[0.9em] rounded-lg align-middle" /> : <>{brl(paidTotal)}</>}</span>
             <div className="h-1.5 rounded-full bg-white/[0.07]">
               <div className="h-full rounded-full bg-accent" style={{ width: `${total > 0 ? (paidTotal / total) * 100 : 0}%` }} />
             </div>
           </div>
           <div className="card !p-5 flex flex-col gap-2">
             <span className="tag-mono flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-amber-500" />Pendente</span>
-            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{brl(pendingTotal)}</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{firstLoad ? <span className="skeleton inline-block w-28 h-[0.9em] rounded-lg align-middle" /> : <>{brl(pendingTotal)}</>}</span>
             <span className="text-xs text-text-secondary">
               {pendingItems.length > 0 ? `${pendingItems.length} a confirmar` : 'Nada pendente'}
             </span>
           </div>
           <div className="card !p-5 flex flex-col gap-2 min-w-0">
             <span className="tag-mono">Maior gasto</span>
-            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{biggest ? brl(Number(biggest.amount)) : '—'}</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{firstLoad ? <span className="skeleton inline-block w-28 h-[0.9em] rounded-lg align-middle" /> : <>{biggest ? brl(Number(biggest.amount)) : '—'}</>}</span>
             <span className="text-xs text-text-secondary truncate">{biggest ? biggest.description : 'Sem lançamentos'}</span>
           </div>
         </section>

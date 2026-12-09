@@ -24,11 +24,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
 
-  console.log('AuthProvider: Rendering...', { loading, pathname });
 
   useEffect(() => {
     let mounted = true;
-    console.log('AuthProvider: Initializing session check...');
 
     const getSession = async () => {
       const timeout = setTimeout(() => {
@@ -49,13 +47,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (error) {
           console.error('AuthProvider: getSession error:', error);
         } else {
-          console.log('AuthProvider: Session retrieved:', session ? 'User logged in' : 'No session');
           if (mounted) setUser(session?.user ?? null);
         }
       } catch (error: any) {
         console.error('AuthProvider: Error in getSession:', error);
       } finally {
-        console.log('AuthProvider: Finalizing initialization');
         clearTimeout(timeout);
         if (mounted) setLoading(false);
       }
@@ -70,7 +66,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event: any, session: any) => {
-      console.log('AuthProvider: Auth state changed:', event, session ? 'User logged in' : 'No session');
       if (mounted) {
         setUser(session?.user ?? null);
         setLoading(false);
@@ -79,7 +74,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     return () => {
       mounted = false;
-      console.log('AuthProvider: Unmounting, unsubscribing...');
       subscription.unsubscribe();
     };
   }, []);

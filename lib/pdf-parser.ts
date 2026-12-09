@@ -44,7 +44,8 @@ export async function parseInterInvoice(data: Uint8Array | ArrayBuffer | Buffer)
     
     // Extrai texto com merge de páginas
     const result = await extractText(uint8Array, { mergePages: true });
-    const fullText = typeof result.text === 'string' ? result.text : (Array.isArray(result.text) ? result.text.join('\n') : '');
+    const rawText: unknown = result.text;
+    const fullText: string = typeof rawText === 'string' ? rawText : (Array.isArray(rawText) ? (rawText as string[]).join('\n') : '');
     
     if (!fullText || fullText.trim().length === 0) {
       throw new Error("O PDF não contém texto legível (pode ser uma imagem escaneada).");

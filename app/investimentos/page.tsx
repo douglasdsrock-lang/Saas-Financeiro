@@ -11,6 +11,7 @@ import { useForm } from 'react-hook-form';
 import { format } from 'date-fns';
 import SidebarLayout from '@/components/sidebar-layout';
 import { ResponsiveContainer, PieChart as RePieChart, Pie, Cell, Tooltip, AreaChart, Area, XAxis, YAxis, CartesianGrid } from 'recharts';
+import { toast } from '@/components/toast';
 
 // Mesma paleta categórica do dashboard (validada no fundo escuro)
 const CAT_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef'];
@@ -147,7 +148,7 @@ export default function InvestimentosPage() {
       fetchData();
     } catch (error: any) {
       console.error('Error saving investment:', error);
-      alert(`Erro ao salvar investimento: ${error.message}`);
+      toast.error(`Erro ao salvar investimento: ${error.message}`);
     }
   };
 
@@ -170,7 +171,7 @@ export default function InvestimentosPage() {
       const diferenca = novoSaldo - saldoAtualAtivo;
 
       if (diferenca === 0) {
-        alert('O saldo atual informado é igual ao saldo registrado no sistema. Nenhuma alteração necessária.');
+        toast.info('O saldo atual informado é igual ao saldo registrado no sistema. Nenhuma alteração necessária.');
         return;
       }
 
@@ -194,7 +195,7 @@ export default function InvestimentosPage() {
       fetchData();
     } catch (error: any) {
       console.error('Error updating balance:', error);
-      alert(`Erro ao atualizar saldo: ${error.message}`);
+      toast.error(`Erro ao atualizar saldo: ${error.message}`);
     }
   };
 
@@ -390,6 +391,9 @@ export default function InvestimentosPage() {
     setIsUpdateBalanceModalOpen(true);
   };
 
+  // Primeira carga: mostra barras piscando em vez de "R$ 0"
+  const firstLoad = loading && groupedAssets.length === 0;
+
   return (
     <SidebarLayout>
       <div className="flex flex-col gap-4">
@@ -401,7 +405,9 @@ export default function InvestimentosPage() {
               Investimentos
             </span>
             <h1 className="font-display font-semibold text-[30px] sm:text-[40px] leading-[1.04]">
-              {groupedAssets.length === 0 && !loading ? 'Nenhum investimento ainda.' : (
+              {groupedAssets.length === 0 && !loading ? 'Nenhum investimento ainda.' : firstLoad ? (
+                <span className="skeleton inline-block align-middle w-[min(320px,70vw)] h-[0.85em] rounded-[12px]" aria-label="Carregando" />
+              ) : (
                 <>
                   <span className="text-invest-text font-extrabold">{brl(grossBalance, 0)}</span>
                   {' em patrimônio.'}
@@ -443,24 +449,24 @@ export default function InvestimentosPage() {
         <section className="grid grid-cols-2 xl:grid-cols-4 gap-4">
           <div className="card !p-5 flex flex-col gap-2">
             <span className="tag-mono flex items-center gap-2"><Wallet className="w-3.5 h-3.5 text-invest-text" />Saldo bruto</span>
-            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{brl(grossBalance)}</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{firstLoad ? <span className="skeleton inline-block w-28 h-[0.9em] rounded-lg align-middle" /> : <>{brl(grossBalance)}</>}</span>
             <span className="text-xs text-text-secondary">{groupedAssets.length} {groupedAssets.length === 1 ? 'ativo' : 'ativos'}</span>
           </div>
           <div className="card !p-5 flex flex-col gap-2">
             <span className="tag-mono flex items-center gap-2"><ArrowUpRight className="w-3.5 h-3.5 text-invest-text" />Total investido</span>
-            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{brl(totalInvested)}</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{firstLoad ? <span className="skeleton inline-block w-28 h-[0.9em] rounded-lg align-middle" /> : <>{brl(totalInvested)}</>}</span>
             <span className="text-xs text-text-secondary">Aportes − resgates</span>
           </div>
           <div className="card !p-5 flex flex-col gap-2">
             <span className="tag-mono flex items-center gap-2"><TrendingUp className="w-3.5 h-3.5 text-[#00a888]" />Rendimentos</span>
-            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{brl(totalYield)}</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{firstLoad ? <span className="skeleton inline-block w-28 h-[0.9em] rounded-lg align-middle" /> : <>{brl(totalYield)}</>}</span>
             <span className="text-xs text-text-secondary">
               <span className={cn('font-semibold', yieldPct >= 0 ? 'text-[#00a888]' : 'text-danger')}>{yieldPct >= 0 ? '+' : ''}{yieldPct.toFixed(1).replace('.', ',')}%</span> sobre o investido
             </span>
           </div>
           <div className="card !p-5 flex flex-col gap-2">
             <span className="tag-mono">Este mês</span>
-            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{monthNet >= 0 ? '+ ' : '− '}{brl(Math.abs(monthNet))}</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{firstLoad ? <span className="skeleton inline-block w-28 h-[0.9em] rounded-lg align-middle" /> : <>{monthNet >= 0 ? '+ ' : '− '}{brl(Math.abs(monthNet))}</>}</span>
             <span className="text-xs text-text-secondary">aportado · rendeu {brl(monthYield)}</span>
           </div>
         </section>

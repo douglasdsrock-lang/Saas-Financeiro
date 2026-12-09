@@ -9,6 +9,7 @@ import { Plus, Edit2, Trash2, Search, Filter, Calendar as CalendarIcon, AlertCir
 import { useForm } from 'react-hook-form';
 import { format } from 'date-fns';
 import SidebarLayout from '@/components/sidebar-layout';
+import { toast } from '@/components/toast';
 
 // Mesma paleta categórica do dashboard (validada no fundo escuro)
 const CAT_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef'];
@@ -144,7 +145,7 @@ export default function EntradasPage() {
       fetchData();
     } catch (error: any) {
       console.error('Error saving income:', error);
-      alert(`Erro ao salvar entrada: ${error.message || 'Verifique os campos e tente novamente.'}`);
+      toast.error(`Erro ao salvar entrada: ${error.message || 'Verifique os campos e tente novamente.'}`);
     }
   };
 
@@ -172,7 +173,7 @@ export default function EntradasPage() {
       if (error) throw error;
       await fetchData();
     } catch (error: any) {
-      alert(`Erro ao confirmar recebimento: ${error.message}`);
+      toast.error(`Erro ao confirmar recebimento: ${error.message}`);
     }
   };
 
@@ -185,10 +186,10 @@ export default function EntradasPage() {
       if (error) throw error;
       setSelectedIncomeIds([]);
       await fetchData();
-      alert('Receitas marcadas como recebidas com sucesso!');
+      toast.success('Receitas marcadas como recebidas com sucesso!');
     } catch (err: any) {
       console.error('Error bulk updating incomes:', err);
-      alert(`Erro ao atualizar receitas: ${err.message}`);
+      toast.error(`Erro ao atualizar receitas: ${err.message}`);
     }
   };
 
@@ -335,6 +336,9 @@ export default function EntradasPage() {
     );
   };
 
+  // Primeira carga: mostra barras piscando em vez de "R$ 0"
+  const firstLoad = loading && data.length === 0;
+
   return (
     <SidebarLayout>
       <div className="flex flex-col gap-4">
@@ -346,7 +350,9 @@ export default function EntradasPage() {
               Entradas
             </span>
             <h1 className="font-display font-semibold text-[30px] sm:text-[40px] leading-[1.04]">
-              {data.length === 0 && !loading ? 'Nenhuma entrada no período.' : (
+              {data.length === 0 && !loading ? 'Nenhuma entrada no período.' : firstLoad ? (
+                <span className="skeleton inline-block align-middle w-[min(320px,70vw)] h-[0.85em] rounded-[12px]" aria-label="Carregando" />
+              ) : (
                 <>
                   <span className="text-accent font-extrabold">{brl(total, 0)}</span>
                   {` ${periodText}.`}
@@ -396,24 +402,24 @@ export default function EntradasPage() {
         <section className="grid grid-cols-2 xl:grid-cols-4 gap-4">
           <div className="card !p-5 flex flex-col gap-2">
             <span className="tag-mono flex items-center gap-2"><TrendingUp className="w-3.5 h-3.5 text-accent" />Total</span>
-            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{brl(total)}</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{firstLoad ? <span className="skeleton inline-block w-28 h-[0.9em] rounded-lg align-middle" /> : <>{brl(total)}</>}</span>
             <span className="text-xs text-text-secondary">{data.length} {data.length === 1 ? 'lançamento' : 'lançamentos'}</span>
           </div>
           <div className="card !p-5 flex flex-col gap-2">
             <span className="tag-mono flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-accent" />Recebido</span>
-            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{brl(receivedTotal)}</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{firstLoad ? <span className="skeleton inline-block w-28 h-[0.9em] rounded-lg align-middle" /> : <>{brl(receivedTotal)}</>}</span>
             <div className="h-1.5 rounded-full bg-white/[0.07]">
               <div className="h-full rounded-full bg-accent" style={{ width: `${total > 0 ? (receivedTotal / total) * 100 : 0}%` }} />
             </div>
           </div>
           <div className="card !p-5 flex flex-col gap-2">
             <span className="tag-mono flex items-center gap-2"><span className="w-2 h-2 rounded-full bg-amber-500" />A receber</span>
-            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{brl(pendingTotal)}</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{firstLoad ? <span className="skeleton inline-block w-28 h-[0.9em] rounded-lg align-middle" /> : <>{brl(pendingTotal)}</>}</span>
             <span className="text-xs text-text-secondary">{pendingItems.length > 0 ? `${pendingItems.length} a confirmar` : 'Nada pendente'}</span>
           </div>
           <div className="card !p-5 flex flex-col gap-2">
             <span className="tag-mono">Média por mês</span>
-            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{brl(avgMonth)}</span>
+            <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{firstLoad ? <span className="skeleton inline-block w-28 h-[0.9em] rounded-lg align-middle" /> : <>{brl(avgMonth)}</>}</span>
             <span className="text-xs text-text-secondary">{monthKeys.length} {monthKeys.length === 1 ? 'mês' : 'meses'} com entradas</span>
           </div>
         </section>

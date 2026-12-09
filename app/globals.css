@@ -219,3 +219,16 @@ h1, h2, h3, h4, h5, h6 {
   background-color: rgba(255, 255, 255, 0.85);
   border-color: rgba(22, 24, 26, 0.28);
 }
+
+/* Carregamento: barra piscando no lugar dos números até os dados chegarem */
+.skeleton {
+  background: linear-gradient(90deg, rgba(255,255,255,.05) 25%, rgba(255,255,255,.12) 50%, rgba(255,255,255,.05) 75%);
+  background-size: 200% 100%;
+  animation: skeleton-shimmer 1.3s ease-in-out infinite;
+}
+[data-theme="light"] .skeleton {
+  background: linear-gradient(90deg, rgba(22,24,26,.05) 25%, rgba(22,24,26,.11) 50%, rgba(22,24,26,.05) 75%);
+  background-size: 200% 100%;
+}
+@keyframes skeleton-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }

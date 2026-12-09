@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useRouter } from 'next/navigation';
 import { Wallet, AlertCircle } from 'lucide-react';
+import { toast } from '@/components/toast';
 
 export default function LoginPage() {
   const [loading, setLoading] = useState(false);
@@ -13,7 +14,6 @@ export default function LoginPage() {
   const [isSignUp, setIsSignUp] = useState(false);
   const router = useRouter();
 
-  console.log('LoginPage: Rendering...');
 
   const handleAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -33,7 +33,7 @@ export default function LoginPage() {
           }
         });
         if (error) throw error;
-        alert('Verifique seu e-mail para confirmar o cadastro!');
+        toast.success('Verifique seu e-mail para confirmar o cadastro!');
       } else {
         const { error } = await supabase.auth.signInWithPassword({
           email,

@@ -37,6 +37,7 @@ import { format, startOfMonth, endOfMonth, subMonths, addMonths, subDays, isSame
 import { getBillCycle, clampedDate } from '@/lib/finance';
 import { useChartColors } from '@/components/theme-provider';
 import { ptBR } from 'date-fns/locale';
+import { toast } from '@/components/toast';
 
 // Paleta categórica validada no fundo escuro (dataviz validate_palette: todas as checagens passam).
 // Vermelho fica fora: é reservado para alerta.
@@ -95,7 +96,6 @@ export default function DashboardPage() {
   const [showAllCategories, setShowAllCategories] = useState(false);
 
   const fetchDashboardData = React.useCallback(async (isBackground = false) => {
-    console.log('fetchDashboardData: Starting...', { isBackground, currentDate: currentDate.toISOString() });
     if (!supabase) {
       console.error('fetchDashboardData: Supabase not initialized');
       setError('Supabase não inicializado. Verifique as configurações.');
@@ -105,7 +105,6 @@ export default function DashboardPage() {
     if (!isBackground) setLoading(true);
     setError(null);
     try {
-      console.log('fetchDashboardData: Fetching user...');
       const { data: authData, error: authError } = await supabase.auth.getUser();
       if (authError) {
         console.error('fetchDashboardData: Auth error', authError);
@@ -118,7 +117,6 @@ export default function DashboardPage() {
         return;
       }
 
-      console.log('fetchDashboardData: User found:', user.id);
       const start = startOfMonth(currentDate);
       const end = endOfMonth(currentDate);
       const startStr = format(start, 'yyyy-MM-dd');
@@ -138,7 +136,6 @@ export default function DashboardPage() {
       const extendedStartStr = format(subDays(start, 45), 'yyyy-MM-dd');
 
       const fetchTable = async (tableName: string, query: any) => {
-        console.log(`fetchDashboardData: Fetching table ${tableName}...`);
         const { data, error } = await query;
         if (error) {
           if (error.code === '42P01') {
@@ -148,7 +145,6 @@ export default function DashboardPage() {
           console.warn(`Error fetching ${tableName}:`, error);
           return [];
         }
-        console.log(`fetchDashboardData: Table ${tableName} fetched:`, data?.length || 0);
         return data || [];
       };
 
@@ -199,7 +195,6 @@ export default function DashboardPage() {
             const validBudgetKeys = budgetKeys.filter(catId => categories.some((c: any) => c.id === catId));
             
             if (validBudgetKeys.length > 0) {
-              console.log('Auto-migration: migrating budgets to Supabase...', localBudgets);
               const upsertPayloads = validBudgetKeys.map(catId => ({
                 category_id: catId,
                 limit_amount: Number(localBudgets[catId]),
@@ -211,7 +206,6 @@ export default function DashboardPage() {
               if (upsertError) {
                 console.error('Auto-migration error:', upsertError.message, upsertError.details, upsertError.code);
               } else {
-                console.log('Auto-migration: Success! Clearing localStorage category_budgets.');
                 localStorage.removeItem('category_budgets');
                 const { data: updatedBudgets, error: reFetchError } = await supabase
                   .from('category_budgets')
@@ -222,7 +216,6 @@ export default function DashboardPage() {
                 }
               }
             } else {
-              console.log('Auto-migration: No valid category budgets found in localStorage, clearing key.');
               localStorage.removeItem('category_budgets');
             }
           } catch (e) {
@@ -231,10 +224,6 @@ export default function DashboardPage() {
         }
       }
 
-      console.log('fetchDashboardData: Promise.all finished', {
-        paid: allPaidExpenses.length,
-        pending: pendingExpenses.length
-      });
 
       if (!incomes || !allPaidExpenses || !pendingExpenses || !investments) {
         console.error('fetchDashboardData: Critical data missing');
@@ -262,13 +251,6 @@ export default function DashboardPage() {
         return expenseDateStr >= startStr && expenseDateStr <= endStr && !isStatementPayment(e);
       });
 
-      console.log('fetchDashboardData: Data fetched, processing...', { 
-        incomes: incomes.length, 
-        paidExpenses: paidExpenses.length,
-        allPaidExpenses: allPaidExpenses.length,
-        pendingExpenses: pendingExpenses.length,
-        creditCards: creditCards.length 
-      });
 
       // Calculate Card Spending and Bills for the current month
       const cardBills: any[] = [];
@@ -300,7 +282,6 @@ export default function DashboardPage() {
         // Example: March 21 to April 20
         const { start: cycleStartStr, end: cycleEndStr } = getBillCycle(year, month, closingDay, dueDay);
 
-        console.log(`DEBUG: Card: ${card.name}, Due: ${dueDay}, Closing: ${closingDay}, Cycle: ${cycleStartStr} to ${cycleEndStr}`);
 
         // 1. Find expenses (paid and pending) that belong to this bill cycle
         const cyclePaidExpenses = allPaidCardExpenses.filter((e: any) => {
@@ -569,13 +550,6 @@ export default function DashboardPage() {
       const predictedExpense = totalPaidExpense + pendingCardTotal + unpaidBillsTotal + pendingNonCardTotal;
       const predictedBalance = predictedIncome - predictedExpense - currentMonthInvested;
 
-      console.log('fetchDashboardData: Totals calculated', {
-        totalPaidExpense,
-        unpaidBillsTotal,
-        pendingNonCardTotal,
-        pendingCardTotal,
-        predictedExpense
-      });
 
       setStats({
         totalIncome,
@@ -821,7 +795,6 @@ export default function DashboardPage() {
 
       setActiveBudgets(activeBudgetsData);
 
-      console.log('fetchDashboardData: Success');
     } catch (error: any) {
       console.error('fetchDashboardData: Error', error);
       setError(handleSupabaseError(error, 'Erro ao carregar dados do dashboard.'));
@@ -831,7 +804,6 @@ export default function DashboardPage() {
   }, [currentDate]);
 
   useEffect(() => {
-    console.log('Dashboard useEffect: currentDate changed', currentDate);
     fetchDashboardData();
   }, [fetchDashboardData]);
 
@@ -857,7 +829,7 @@ export default function DashboardPage() {
       if (error) throw error;
       fetchDashboardData(true);
     } catch (error: any) {
-      alert(`Erro ao pagar conta: ${error.message}`);
+      toast.error(`Erro ao pagar conta: ${error.message}`);
     }
   };
 
@@ -880,7 +852,7 @@ export default function DashboardPage() {
       if (error) throw error;
       fetchDashboardData(true);
     } catch (error: any) {
-      alert(`Erro ao receber receita: ${error.message}`);
+      toast.error(`Erro ao receber receita: ${error.message}`);
     }
   };
 
@@ -897,7 +869,7 @@ export default function DashboardPage() {
       if (error) throw error;
       fetchDashboardData(true);
     } catch (error: any) {
-      alert(`Erro ao confirmar pagamento: ${error.message}`);
+      toast.error(`Erro ao confirmar pagamento: ${error.message}`);
     }
   };
 
@@ -914,13 +886,13 @@ export default function DashboardPage() {
       if (error) throw error;
       fetchDashboardData(true);
     } catch (error: any) {
-      alert(`Erro ao confirmar recebimento: ${error.message}`);
+      toast.error(`Erro ao confirmar recebimento: ${error.message}`);
     }
   };
 
   const handlePayCardBill = async (bill: any) => {
     if (bill.amount <= 0) {
-      alert('Esta fatura não possui gastos pendentes para pagar.');
+      toast.info('Esta fatura não possui gastos pendentes para pagar.');
       return;
     }
 
@@ -976,7 +948,7 @@ export default function DashboardPage() {
 
       fetchDashboardData(true);
     } catch (error: any) {
-      alert(`Erro ao pagar fatura: ${error.message}`);
+      toast.error(`Erro ao pagar fatura: ${error.message}`);
     }
   };
 

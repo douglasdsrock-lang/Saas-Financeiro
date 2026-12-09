@@ -26,6 +26,7 @@ import SidebarLayout from '@/components/sidebar-layout';
 import { cn } from '@/lib/utils';
 import { BRAZIL_BANKS, findBrazilBank, bankColor } from '@/lib/banks';
 import BankLogo from '@/components/bank-logo';
+import { toast } from '@/components/toast';
 
 type TabType = 'people' | 'banks' | 'credit_cards' | 'categories' | 'recurring_bills' | 'recurring_incomes';
 
@@ -149,7 +150,6 @@ export default function CadastrosPage() {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) return;
 
-      console.log('Form Data:', formData);
 
       // Define allowed fields for each table to avoid schema pollution
       const allowedFieldsMap: Record<string, string[]> = {
@@ -184,7 +184,6 @@ export default function CadastrosPage() {
 
       const finalPayload = { ...payload, user_id: user.id };
 
-      console.log(`Saving to ${activeTab}:`, finalPayload);
 
       let insertedId = editingItem?.id;
 
@@ -232,7 +231,7 @@ export default function CadastrosPage() {
       console.error('Error saving:', error);
       const msg = handleSupabaseError(error, 'Erro ao salvar registro. Verifique se todos os campos obrigatórios estão preenchidos.');
       setError(msg);
-      alert(msg);
+      toast.error(msg);
     }
   };
 
@@ -256,7 +255,7 @@ export default function CadastrosPage() {
       fetchData();
       fetchHelpers();
     } catch (error: any) {
-      alert(`Erro ao excluir: ${error.message}`);
+      toast.error(`Erro ao excluir: ${error.message}`);
     }
   };
 

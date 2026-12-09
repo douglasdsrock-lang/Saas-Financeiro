@@ -5,6 +5,7 @@ import "./globals.css";
 import { AuthProvider } from "@/hooks/use-auth";
 import ErrorBoundary from "@/components/error-boundary";
 import { ThemeProvider, themeInitScript } from "@/components/theme-provider";
+import { Toaster } from "@/components/toast";
 
 // Identidade Arteli: Geist no texto, Bricolage Grotesque nos títulos, Geist Mono em etiquetas
 const geist = Geist({
@@ -44,6 +45,7 @@ export default function RootLayout({
               <AuthProvider>
                 {children}
               </AuthProvider>
+              <Toaster />
             </ThemeProvider>
           </ErrorBoundary>
         </div>
