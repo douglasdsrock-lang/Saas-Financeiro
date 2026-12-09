@@ -12,6 +12,8 @@ import { format } from 'date-fns';
 import SidebarLayout from '@/components/sidebar-layout';
 import { ResponsiveContainer, PieChart as RePieChart, Pie, Cell, Tooltip, AreaChart, Area, XAxis, YAxis, CartesianGrid } from 'recharts';
 import { toast } from '@/components/toast';
+import SavingsGoals from '@/components/savings-goals';
+import { buildCdiIndex, cdiGainFor, pctOfCdi, type CdiIndex } from '@/lib/cdi';
 
 // Mesma paleta categórica do dashboard (validada no fundo escuro)
 const CAT_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef'];
@@ -40,6 +42,8 @@ export default function InvestimentosPage() {
   const cc = useChartColors();
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [selectedHistoryAsset, setSelectedHistoryAsset] = useState<any | null>(null);
+  // Taxa diária do CDI para comparar o rendimento de cada ativo
+  const [cdiIndex, setCdiIndex] = useState<CdiIndex | null>(null);
 
   // Bulk Selection States
   const [selectedInvestmentIds, setSelectedInvestmentIds] = useState<string[]>([]);
@@ -279,6 +283,43 @@ export default function InvestimentosPage() {
 
   const uniqueAssets = groupedAssets;
 
+  // Busca o CDI desde o lançamento mais antigo da lista
+  const earliestDate = React.useMemo(
+    () => data.reduce((m: string, i: any) => { const d = String(i.date || '').slice(0, 10); return d && (!m || d < m) ? d : m; }, ''),
+    [data]
+  );
+  useEffect(() => {
+    if (!earliestDate) return;
+    let cancelled = false;
+    fetch(`/api/cdi?from=${earliestDate}`)
+      .then(r => (r.ok ? r.json() : null))
+      .then(json => { if (!cancelled && json?.days) setCdiIndex(buildCdiIndex(json.days)); })
+      .catch(() => { /* sem CDI: a comparação só não aparece */ });
+    return () => { cancelled = true; };
+  }, [earliestDate]);
+
+  // % do CDI por ativo e da carteira (até a última atualização de cada ativo)
+  const cdiByAsset = React.useMemo(() => {
+    const map: Record<string, { pct: number | null; cdiGain: number; until: string }> = {};
+    if (!cdiIndex) return map;
+    groupedAssets.forEach((a: any) => {
+      const r = cdiGainFor(a.transactions, cdiIndex);
+      if (r) map[a.asset_name] = { pct: pctOfCdi(a.totalRendimentos, r.cdiGain), cdiGain: r.cdiGain, until: r.until };
+    });
+    return map;
+  }, [groupedAssets, cdiIndex]);
+  const portfolioCdiPct = React.useMemo(() => {
+    let actual = 0;
+    let bench = 0;
+    groupedAssets.forEach((a: any) => {
+      const c = cdiByAsset[a.asset_name];
+      if (c && c.cdiGain > 0) { actual += a.totalRendimentos; bench += c.cdiGain; }
+    });
+    return pctOfCdi(actual, bench);
+  }, [groupedAssets, cdiByAsset]);
+  const cdiTone = (pct: number) => (pct >= 100 ? 'text-[#00a888]' : pct < 90 ? 'text-danger' : 'text-text-secondary');
+  const fmtPct = (n: number) => `${Math.round(n)}%`;
+
   const brl = (n: number, decimals = 2) =>
     `R$ ${Number(n || 0).toLocaleString('pt-BR', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
 
@@ -462,6 +503,11 @@ export default function InvestimentosPage() {
             <span className="font-display font-semibold text-[21px] sm:text-[26px] leading-none tracking-tight whitespace-nowrap">{firstLoad ? <span className="skeleton inline-block w-28 h-[0.9em] rounded-lg align-middle" /> : <>{brl(totalYield)}</>}</span>
             <span className="text-xs text-text-secondary">
               <span className={cn('font-semibold', yieldPct >= 0 ? 'text-[#00a888]' : 'text-danger')}>{yieldPct >= 0 ? '+' : ''}{yieldPct.toFixed(1).replace('.', ',')}%</span> sobre o investido
+              {portfolioCdiPct !== null && (
+                <span title="Rendimento da carteira comparado ao que o CDI teria rendido com os mesmos aportes e resgates">
+                  {' · '}<span className={cn('font-semibold', cdiTone(portfolioCdiPct))}>{fmtPct(portfolioCdiPct)} do CDI</span>
+                </span>
+              )}
             </span>
           </div>
           <div className="card !p-5 flex flex-col gap-2">
@@ -553,6 +599,9 @@ export default function InvestimentosPage() {
             )}
           </div>
         </div>
+
+        {/* Metas de economia */}
+        <SavingsGoals refreshKey={data.length} />
 
         {/* Filtros */}
         <div className="card !p-3 flex flex-wrap gap-2.5 items-center">
@@ -652,8 +701,22 @@ export default function InvestimentosPage() {
                         <div className="flex items-baseline justify-between gap-2">
                           <span className="font-display font-semibold text-[24px] leading-none tracking-tight whitespace-nowrap">{brl(asset.saldoTotal)}</span>
                           {asset.totalRendimentos !== 0 && (
-                            <span className={cn('text-xs font-semibold whitespace-nowrap', assetPct >= 0 ? 'text-[#00a888]' : 'text-danger')}>
-                              {assetPct >= 0 ? '+' : ''}{assetPct.toFixed(1).replace('.', ',')}%
+                            <span className="flex items-baseline gap-2 whitespace-nowrap">
+                              {cdiByAsset[asset.asset_name]?.pct != null && (() => {
+                                const c = cdiByAsset[asset.asset_name];
+                                const [uy, um, ud] = c.until.split('-');
+                                return (
+                                  <span
+                                    className={cn('text-[11px] font-semibold', cdiTone(c.pct as number))}
+                                    title={`Com os mesmos aportes, o CDI teria rendido ${brl(c.cdiGain)} até ${ud}/${um}/${uy} (última atualização)`}
+                                  >
+                                    {fmtPct(c.pct as number)} do CDI
+                                  </span>
+                                );
+                              })()}
+                              <span className={cn('text-xs font-semibold', assetPct >= 0 ? 'text-[#00a888]' : 'text-danger')}>
+                                {assetPct >= 0 ? '+' : ''}{assetPct.toFixed(1).replace('.', ',')}%
+                              </span>
                             </span>
                           )}
                         </div>

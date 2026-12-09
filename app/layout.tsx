@@ -1,4 +1,4 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Bricolage_Grotesque, Geist, Geist_Mono } from "next/font/google";
 import Script from "next/script";
 import "./globals.css";
@@ -27,6 +27,17 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "SaaS Financeiro",
   description: "Gestão financeira inteligente",
+  applicationName: "Financeiro",
+  // iPhone: "Adicionar à Tela de Início" abre como app, sem a barra do Safari
+  appleWebApp: { capable: true, title: "Financeiro", statusBarStyle: "black" },
+  icons: {
+    icon: [{ url: "/app-icon/192", sizes: "192x192", type: "image/png" }],
+    apple: [{ url: "/app-icon/180", sizes: "180x180", type: "image/png" }],
+  },
+};
+
+export const viewport: Viewport = {
+  themeColor: "#0B0B0F",
 };
 
 export default function RootLayout({

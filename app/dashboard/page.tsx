@@ -10,6 +10,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CreditCard,
+  FileText,
   X,
   Plus,
   RefreshCcw,
@@ -1272,6 +1273,9 @@ export default function DashboardPage() {
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
+            <Link href={`/relatorio?mes=${format(currentDate, 'yyyy-MM')}`} className="btn-secondary !py-0 h-11 inline-flex items-center gap-1.5 text-sm">
+              <FileText className="w-4 h-4" /> Relatório
+            </Link>
             <Link href="/saidas" className="btn-primary !py-0 h-11 inline-flex items-center gap-1.5 text-sm">
               <Plus className="w-4 h-4" /> Novo lançamento
             </Link>

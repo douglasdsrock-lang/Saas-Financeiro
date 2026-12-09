@@ -112,7 +112,7 @@ export default function SidebarLayout({ children }: SidebarLayoutProps) {
     <div className="min-h-screen flex">
       {/* Menu lateral (desktop) */}
       <aside className={cn(
-        'hidden lg:flex flex-col h-screen sticky top-0 glass !border-y-0 !border-l-0 transition-all duration-300 shrink-0 overflow-y-auto py-7',
+        'hidden lg:flex print:!hidden flex-col h-screen sticky top-0 glass !border-y-0 !border-l-0 transition-all duration-300 shrink-0 overflow-y-auto py-7',
         collapsed ? 'w-20 px-3' : 'w-64 px-5'
       )}>
         <div className={cn('flex items-center mb-8', collapsed ? 'flex-col gap-4' : 'justify-between pl-1')}>
@@ -180,7 +180,7 @@ export default function SidebarLayout({ children }: SidebarLayoutProps) {
 
       <main className="flex-1 min-w-0">
         {/* Topo (celular) */}
-        <header className="lg:hidden h-16 bg-background/90 backdrop-blur-lg border-b border-white/[0.08] flex items-center justify-between px-5 sticky top-0 z-40">
+        <header className="lg:hidden print:hidden h-16 bg-background/90 backdrop-blur-lg border-b border-white/[0.08] flex items-center justify-between px-5 sticky top-0 z-40">
           <Logo compact />
           <div className="flex items-center gap-1">
           <ThemeSwitch collapsed />
@@ -199,7 +199,7 @@ export default function SidebarLayout({ children }: SidebarLayoutProps) {
         </div>
 
         {/* Barra inferior (celular) */}
-        <nav className="fixed bottom-0 left-0 right-0 lg:hidden bg-background/95 backdrop-blur-xl border-t border-white/[0.08] z-50 px-2 flex items-center justify-around h-[72px]">
+        <nav className="fixed bottom-0 left-0 right-0 lg:hidden print:hidden bg-background/95 backdrop-blur-xl border-t border-white/[0.08] z-50 px-2 flex items-center justify-around h-[72px]">
           {menuItems.map((item) => {
             const isActive = pathname === item.path;
             return (

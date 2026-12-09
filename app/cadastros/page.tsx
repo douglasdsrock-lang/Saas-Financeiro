@@ -19,7 +19,8 @@ import {
   TrendingUp,
   TrendingDown,
   Wallet,
-  RefreshCcw
+  RefreshCcw,
+  Sparkles
 } from 'lucide-react';
 import { useForm } from 'react-hook-form';
 import SidebarLayout from '@/components/sidebar-layout';
@@ -58,6 +59,13 @@ export default function CadastrosPage() {
   const bankColorValue = watch('color');
   const pickedBank = activeTab === 'banks' ? findBrazilBank(bankNameValue) : undefined;
   const [categoryBudgets, setCategoryBudgets] = useState<Record<string, number>>({});
+  // Sugestão de limites pela média de gasto dos últimos 3 meses
+  type BudgetSuggestion = { id: string; name: string; avg: number; current: number; value: string; checked: boolean };
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [suggestLoading, setSuggestLoading] = useState(false);
+  const [suggestSaving, setSuggestSaving] = useState(false);
+  const [suggestions, setSuggestions] = useState<BudgetSuggestion[]>([]);
+  const [suggestMonths, setSuggestMonths] = useState(3);
 
   const tabs = [
     { id: 'people', name: 'Pessoas', icon: Users },
@@ -480,6 +488,90 @@ export default function CadastrosPage() {
     }
   };
 
+  // Arredonda a sugestão para cima, com 10% de folga, num valor redondo
+  const roundLimit = (avg: number) => {
+    const target = avg * 1.1;
+    const step = target >= 1000 ? 100 : target >= 200 ? 50 : 10;
+    return Math.max(step, Math.ceil(target / step) * step);
+  };
+
+  const openBudgetSuggestions = async () => {
+    setSuggestOpen(true);
+    setSuggestLoading(true);
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      const now = new Date();
+      const pad = (n: number) => String(n).padStart(2, '0');
+      const monthStart = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-01T00:00:00`;
+      const from = new Date(now.getFullYear(), now.getMonth() - 3, 1);
+      const to = new Date(now.getFullYear(), now.getMonth(), 1);
+      const { data: rows, error } = await supabase
+        .from('expenses')
+        .select('amount, category_id, date, description')
+        .eq('user_id', user.id)
+        .gte('date', monthStart(from))
+        .lt('date', monthStart(to));
+      if (error) throw error;
+
+      // Pagamento de fatura não entra: as compras do cartão já estão contadas na categoria delas
+      const valid = (rows || []).filter((r: any) => r.category_id && !String(r.description || '').startsWith('Pagamento Fatura'));
+      const monthsWithData = new Set(valid.map((r: any) => String(r.date).slice(0, 7))).size;
+      const months = Math.max(1, Math.min(3, monthsWithData));
+      const totals: Record<string, number> = {};
+      valid.forEach((r: any) => { totals[r.category_id] = (totals[r.category_id] || 0) + Number(r.amount || 0); });
+
+      const expenseCats = data.filter(c => c.type === 'expense');
+      const list: BudgetSuggestion[] = expenseCats
+        .map(c => {
+          const avg = (totals[c.id] || 0) / months;
+          const current = categoryBudgets[c.id] || 0;
+          const suggested = avg > 0 ? roundLimit(avg) : 0;
+          return {
+            id: c.id,
+            name: c.name,
+            avg,
+            current,
+            value: suggested ? String(suggested) : current ? String(current) : '',
+            checked: avg > 0 && !current,
+          };
+        })
+        .filter(x => x.avg > 0 || x.current > 0)
+        .sort((a, b) => b.avg - a.avg);
+      setSuggestMonths(months);
+      setSuggestions(list);
+    } catch (e: any) {
+      toast.error(`Erro ao calcular sugestões: ${e.message}`);
+      setSuggestOpen(false);
+    } finally {
+      setSuggestLoading(false);
+    }
+  };
+
+  const applyBudgetSuggestions = async () => {
+    const chosen = suggestions.filter(x => x.checked && Number(x.value.replace(',', '.')) > 0);
+    if (chosen.length === 0) return;
+    setSuggestSaving(true);
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) return;
+      const payload = chosen.map(x => ({ category_id: x.id, limit_amount: Number(x.value.replace(',', '.')), user_id: user.id }));
+      const { error } = await supabase.from('category_budgets').upsert(payload, { onConflict: 'user_id,category_id' });
+      if (error) throw error;
+      setCategoryBudgets(prev => {
+        const next = { ...prev };
+        payload.forEach(p => { next[p.category_id] = p.limit_amount; });
+        return next;
+      });
+      toast.success(`${chosen.length} ${chosen.length === 1 ? 'limite definido' : 'limites definidos'}.`);
+      setSuggestOpen(false);
+    } catch (e: any) {
+      toast.error(`Erro ao salvar limites: ${e.message}`);
+    } finally {
+      setSuggestSaving(false);
+    }
+  };
+
   const brl = (n: number, decimals = 2) =>
     `R$ ${Number(n || 0).toLocaleString('pt-BR', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
 
@@ -678,6 +770,14 @@ export default function CadastrosPage() {
                     <TypePill type={g.type} />
                     <span className="text-xs text-text-secondary">{rows.length} {rows.length === 1 ? 'categoria' : 'categorias'}</span>
                   </div>
+                  {g.type === 'expense' && rows.length > 0 && (
+                    <button
+                      onClick={openBudgetSuggestions}
+                      className="self-start inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-xs font-semibold bg-accent/15 text-accent hover:bg-accent/25 transition-colors cursor-pointer mb-1"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" /> Sugerir limites pela média
+                    </button>
+                  )}
                   {rows.length === 0 ? (
                     <p className="text-sm text-text-secondary py-2">Nenhuma ainda.</p>
                   ) : rows.map((item, idx) => (
@@ -854,6 +954,73 @@ export default function CadastrosPage() {
           </div>
           {renderContent()}
         </div>
+
+        {/* Sugestão de limites de orçamento */}
+        <Modal
+          isOpen={suggestOpen}
+          onClose={() => !suggestSaving && setSuggestOpen(false)}
+          title="Sugerir limites"
+          maxWidth="max-w-lg"
+        >
+          {suggestLoading ? (
+            <div className="py-10 flex flex-col items-center gap-3 text-text-secondary">
+              <RefreshCcw className="w-6 h-6 text-accent animate-spin" />
+              <p className="text-sm">Calculando a média dos seus gastos…</p>
+            </div>
+          ) : suggestions.length === 0 ? (
+            <div className="py-6 flex flex-col gap-4 text-center">
+              <p className="text-sm text-text-secondary">Ainda não há gastos nos últimos 3 meses para calcular uma média.</p>
+              <button onClick={() => setSuggestOpen(false)} className="btn-secondary">Fechar</button>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-4">
+              <p className="text-sm text-text-secondary">
+                Média de gasto por mês {suggestMonths === 1 ? 'do último mês fechado' : `dos últimos ${suggestMonths} meses fechados`}, com 10% de folga e arredondada.
+                Ajuste os valores e escolha quais aplicar.
+              </p>
+              <div className="flex flex-col">
+                {suggestions.map((x, i) => (
+                  <label key={x.id} className="flex items-center gap-3 py-2.5 border-t border-white/[0.08] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      className="checkbox-custom shrink-0"
+                      checked={x.checked}
+                      onChange={e => setSuggestions(prev => prev.map((p, j) => (j === i ? { ...p, checked: e.target.checked } : p)))}
+                    />
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm font-medium truncate">{x.name}</div>
+                      <div className="text-xs text-text-secondary">
+                        Média {brl(x.avg, 0)}/mês{x.current ? <> · limite atual {brl(x.current, 0)}</> : ' · sem limite'}
+                      </div>
+                    </div>
+                    <div className="relative w-28 shrink-0">
+                      <span className="absolute left-3 top-1/2 -translate-y-1/2 text-xs text-text-secondary">R$</span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={x.value}
+                        aria-label={`Limite para ${x.name}`}
+                        onChange={e => setSuggestions(prev => prev.map((p, j) => (j === i ? { ...p, value: e.target.value, checked: true } : p)))}
+                        className="w-full h-9 bg-white/[0.04] border border-white/[0.10] rounded-xl pl-9 pr-2 text-sm text-right focus:outline-none focus:border-accent/60"
+                      />
+                    </div>
+                  </label>
+                ))}
+              </div>
+              <div className="flex gap-3 pt-1">
+                <button type="button" onClick={() => setSuggestOpen(false)} disabled={suggestSaving} className="btn-secondary flex-1">Cancelar</button>
+                <button
+                  type="button"
+                  onClick={applyBudgetSuggestions}
+                  disabled={suggestSaving || !suggestions.some(x => x.checked)}
+                  className="btn-primary flex-1 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {suggestSaving ? 'Salvando…' : `Aplicar ${suggestions.filter(x => x.checked).length || ''}`.trim()}
+                </button>
+              </div>
+            </div>
+          )}
+        </Modal>
 
         {/* Delete Confirmation Modal */}
         <Modal 
