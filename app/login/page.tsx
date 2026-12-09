@@ -67,7 +67,7 @@ export default function LoginPage() {
       
       <div className="max-w-md w-full relative z-10 backdrop-blur-xl bg-panel/30 border border-white/[0.04] rounded-3xl p-8 shadow-[0_24px_50px_-12px_rgba(0,0,0,0.5)] space-y-8">
         <div className="text-center space-y-4">
-          <div className="w-16 h-16 bg-gradient-to-tr from-accent to-emerald-400 rounded-2xl flex items-center justify-center mx-auto text-white mb-4 shadow-lg shadow-accent/20 relative group hover:scale-105 transition-all">
+          <div className="w-16 h-16 bg-accent rounded-2xl flex items-center justify-center mx-auto text-on-accent mb-4 shadow-lg shadow-accent/20 relative group hover:scale-105 transition-all">
             <Wallet className="w-8 h-8" />
             <div className="absolute inset-0 rounded-2xl bg-accent/20 blur-md opacity-20 group-hover:opacity-40 transition-opacity pointer-events-none" />
           </div>

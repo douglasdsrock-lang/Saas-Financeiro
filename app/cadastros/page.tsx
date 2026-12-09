@@ -444,7 +444,7 @@ export default function CadastrosPage() {
               className={cn(
                 "flex items-center gap-2 px-6 py-3 rounded-2xl font-bold transition-all whitespace-nowrap border",
                 activeTab === tab.id 
-                  ? "bg-accent border-accent text-white shadow-lg shadow-accent/20" 
+                  ? "bg-accent border-accent text-on-accent shadow-lg shadow-accent/20" 
                   : "bg-panel border-border text-text-secondary hover:border-accent/50"
               )}
             >

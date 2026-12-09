@@ -737,7 +737,7 @@ export default function SaidasPage() {
                         />
                       </div>
                       {referenceMonth && (
-                        <div className="absolute -top-2 -right-2 bg-accent text-white text-[8px] font-bold px-1.5 py-0.5 rounded-full uppercase">
+                        <div className="absolute -top-2 -right-2 bg-accent text-on-accent text-[8px] font-bold px-1.5 py-0.5 rounded-full uppercase">
                           {referenceMonth.split('-')[1]}
                         </div>
                       )}
