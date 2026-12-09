@@ -7,6 +7,7 @@ import { Card } from '@/components/ui/card';
 import Modal from '@/components/ui/modal';
 import { Plus, Edit2, Trash2, Search, Filter, Calendar as CalendarIcon, AlertCircle, RefreshCcw, CreditCard, Upload, Check, AlertTriangle, Info, TrendingDown, Wallet, ChevronLeft, ChevronRight } from 'lucide-react';
 import Link from 'next/link';
+import { bankColor, findBrazilBank } from '@/lib/banks';
 import { useForm } from 'react-hook-form';
 import { format, startOfMonth, endOfMonth } from 'date-fns';
 import { getBillCycle, splitIntoInstallments, installmentDate } from '@/lib/finance';
@@ -769,7 +770,7 @@ export default function SaidasPage() {
                     filters.credit_card_id === cc.id ? 'border-foreground/60 text-foreground font-semibold bg-white/[0.05]' : 'border-white/[0.12] text-text-secondary hover:text-foreground'
                   )}
                 >
-                  <span className="w-2 h-2 rounded-[3px]" style={{ backgroundColor: CAT_COLORS[idx % CAT_COLORS.length] }} />
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: bankColor(findBrazilBank(cc.bank) ? cc.bank : cc.name, null, CAT_COLORS[idx % CAT_COLORS.length]) }} />
                   {cc.name}
                 </button>
               ))}

@@ -24,6 +24,7 @@ import {
 import { useForm } from 'react-hook-form';
 import SidebarLayout from '@/components/sidebar-layout';
 import { cn } from '@/lib/utils';
+import { BRAZIL_BANKS, findBrazilBank, bankColor, bankInk } from '@/lib/banks';
 
 type TabType = 'people' | 'banks' | 'credit_cards' | 'categories' | 'recurring_bills' | 'recurring_incomes';
 
@@ -51,6 +52,9 @@ export default function CadastrosPage() {
   const { register, handleSubmit, reset, setValue, watch } = useForm();
   const paymentMethod = watch('payment_method');
   const categoryType = watch('type');
+  const bankNameValue = watch('name');
+  const bankColorValue = watch('color');
+  const pickedBank = activeTab === 'banks' ? findBrazilBank(bankNameValue) : undefined;
   const [categoryBudgets, setCategoryBudgets] = useState<Record<string, number>>({});
 
   const tabs = [
@@ -274,13 +278,53 @@ export default function CadastrosPage() {
         return (
           <div className="space-y-4">
             <div>
+              <label className="block text-sm font-medium mb-2">Escolha o banco</label>
+              <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                {BRAZIL_BANKS.map(b => {
+                  const selected = pickedBank?.id === b.id;
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => {
+                        const currentName = (bankNameValue || '').trim();
+                        const keepName = currentName && findBrazilBank(currentName)?.id === b.id;
+                        setValue('name', keepName ? currentName : b.name);
+                        setValue('color', b.color);
+                      }}
+                      aria-pressed={selected}
+                      className={cn(
+                        'flex flex-col items-center gap-1.5 p-2 rounded-[14px] border text-[11px] font-medium leading-tight text-center transition-colors cursor-pointer',
+                        selected ? 'border-accent bg-accent/[0.08]' : 'border-white/[0.08] hover:border-white/[0.2] bg-white/[0.02]'
+                      )}
+                    >
+                      <span className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold" style={{ backgroundColor: b.color, color: bankInk(b.color) }}>
+                        {b.name.charAt(0)}
+                      </span>
+                      <span className="truncate w-full">{b.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-text-secondary mt-2">Não achou? Digite o nome e escolha a cor abaixo.</p>
+            </div>
+            <div>
               <label className="block text-sm font-medium mb-1">Nome</label>
-              <input {...register('name')} className="input-field" placeholder="Ex: Banco do Brasil" required />
+              <input {...register('name')} className="input-field" placeholder="Ex: Nubank Ale" required />
             </div>
             <div className="grid grid-cols-2 gap-4">
               <div>
-                <label className="block text-sm font-medium mb-1">Cor (Hex)</label>
-                <input {...register('color')} className="input-field" placeholder="#000000" />
+                <label className="block text-sm font-medium mb-1">Cor</label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="color"
+                    value={/^#[0-9a-fA-F]{6}$/.test(bankColorValue || '') ? bankColorValue : bankColor(bankNameValue, null, '#5D6168')}
+                    onChange={(e) => setValue('color', e.target.value.toUpperCase())}
+                    className="w-11 h-11 shrink-0 rounded-[12px] border border-white/[0.12] bg-transparent cursor-pointer p-1"
+                    aria-label="Escolher cor do banco"
+                  />
+                  <input {...register('color')} className="input-field min-w-0" placeholder="Automática" />
+                </div>
               </div>
               <div>
                 <label className="block text-sm font-medium mb-1">Titular (Pessoa)</label>
@@ -562,8 +606,8 @@ export default function CadastrosPage() {
               const nCards = creditCards.filter(c => c.bank_id === item.id).length;
               return (
                 <div key={item.id} className="group flex items-center gap-3 p-4 rounded-[18px] bg-white/[0.03] border border-white/[0.07] hover:border-white/[0.14] transition-colors">
-                  <span className="w-10 h-10 rounded-[12px] flex items-center justify-center shrink-0" style={{ backgroundColor: `${swatch(item.color)}26` }}>
-                    <Building2 className="w-5 h-5" style={{ color: swatch(item.color, '#8A8F96') }} />
+                  <span className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-sm font-bold" style={{ backgroundColor: bankColor(item.name, item.color), color: bankInk(bankColor(item.name, item.color)) }}>
+                    {(findBrazilBank(item.name)?.name || item.name || '?').charAt(0).toUpperCase()}
                   </span>
                   <div className="min-w-0 flex-1">
                     <p className="font-semibold truncate">{item.name}</p>
@@ -583,7 +627,7 @@ export default function CadastrosPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-4">
             {data.map(item => {
               const bank = bankById(item.bank_id);
-              const color = swatch(bank?.color, '#338ced');
+              const color = bankColor(findBrazilBank(bank?.name || item.bank) ? (bank?.name || item.bank) : item.name, bank?.color, '#338ced');
               return (
                 <div key={item.id} className={cn('group relative flex flex-col gap-5 p-5 rounded-[22px] border border-white/[0.10] overflow-hidden', item.active === false && 'opacity-55')}>
                   <div className="absolute inset-0 pointer-events-none" style={{ background: `linear-gradient(135deg, ${color}38 0%, ${color}0d 55%, transparent 100%)` }} />
