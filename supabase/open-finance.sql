@@ -55,6 +55,8 @@ create table public.bank_transactions (
   person_id uuid references public.people(id) on delete set null,
   expense_id uuid references public.expenses(id) on delete set null,
   income_id uuid references public.incomes(id) on delete set null,
+  recurring_bill_id uuid references public.recurring_bills(id) on delete set null,
+  recurring_income_id uuid references public.recurring_incomes(id) on delete set null,
   pending boolean not null default false,
   notified boolean not null default false,
   created_at timestamptz not null default now(),

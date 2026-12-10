@@ -20,6 +20,7 @@ type Tx = {
   installments_total: number | null; purchase_date: string | null; group_key: string | null; state: string;
   reason: string | null; category_id: string | null; person_id: string | null; pending: boolean;
   expense_id: string | null; income_id: string | null;
+  recurring_bill_id: string | null; recurring_income_id: string | null;
 };
 type Link = {
   id: string; source_id: string; kind: 'BANK' | 'CREDIT'; name: string; number: string | null; owner: string | null;
@@ -59,6 +60,8 @@ export default function RevisarPage() {
   const [people, setPeople] = useState<any[]>([]);
   const [banks, setBanks] = useState<any[]>([]);
   const [cards, setCards] = useState<any[]>([]);
+  const [rBills, setRBills] = useState<any[]>([]);
+  const [rIncomes, setRIncomes] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
@@ -67,7 +70,7 @@ export default function RevisarPage() {
   const [connOpen, setConnOpen] = useState(false);
 
   const load = useCallback(async () => {
-    const [tx, hid, ln, src, cat, ppl, bk, cc] = await Promise.all([
+    const [tx, hid, ln, src, cat, ppl, bk, cc, rb, ri] = await Promise.all([
       supabase.from('bank_transactions').select('*').eq('state', 'new').order('date', { ascending: false }),
       supabase.from('bank_transactions').select('*').eq('state', 'auto').order('date', { ascending: false }).limit(200),
       supabase.from('bank_links').select('*').order('created_at'),
@@ -76,6 +79,8 @@ export default function RevisarPage() {
       supabase.from('people').select('id, name').order('name'),
       supabase.from('banks').select('id, name, color, person_id').order('name'),
       supabase.from('credit_cards').select('id, name, bank, bank_id, holder_id').order('name'),
+      supabase.from('recurring_bills').select('id, name, amount, payment_method, category_id, responsible_id').eq('active', true).order('name'),
+      supabase.from('recurring_incomes').select('id, name, amount, category_id, person_id').eq('active', true).order('name'),
     ]);
     if (tx.error) toast.error(`Erro ao carregar: ${tx.error.message}`);
     setItems((tx.data as Tx[]) ?? []);
@@ -86,6 +91,8 @@ export default function RevisarPage() {
     setPeople(ppl.data ?? []);
     setBanks(bk.data ?? []);
     setCards(cc.data ?? []);
+    setRBills((rb.data ?? []).filter((b: any) => !/cart[aã]o de cr[eé]dito/i.test(b.payment_method || '')));
+    setRIncomes(ri.data ?? []);
     setLoading(false);
   }, []);
 
@@ -101,7 +108,10 @@ export default function RevisarPage() {
     if (!l) return 'Conta';
     if (l.kind === 'CREDIT') return l.credit_card_id ? `Cartão ${cardById.get(l.credit_card_id)?.name ?? ''}` : `Cartão ${l.name}${l.number ? ` ${l.number}` : ''}`;
     const b = l.bank_id ? bankById.get(l.bank_id)?.name : null;
-    return `Conta ${b ?? l.name}`;
+    // Duas contas no mesmo banco (pessoal e MEI): mostra o final do número
+    const twin = links.some(o => o.id !== l.id && o.kind === 'BANK' && o.bank_id && o.bank_id === l.bank_id);
+    const tail = twin && l.number ? ` ·${l.number.replace(/\D/g, '').slice(-4)}` : '';
+    return `Conta ${b ?? l.name}${tail}`;
   };
   const logoName = (l?: Link) => {
     if (!l) return null;
@@ -127,7 +137,12 @@ export default function RevisarPage() {
 
   const confirm = async (t: Tx, silent = false) => {
     const link = linkById.get(t.link_id);
-    const description = (val(t, 'description') || '').trim() || t.description;
+    const recurring_bill_id = t.direction === 'out' ? val(t, 'recurring_bill_id') : null;
+    const recurring_income_id = t.direction === 'in' ? val(t, 'recurring_income_id') : null;
+    const rec = recurring_bill_id ? rBills.find(b => b.id === recurring_bill_id) : recurring_income_id ? rIncomes.find(i => i.id === recurring_income_id) : null;
+    const typed = edits[t.id]?.description !== undefined;
+    // Conta/receita fixa: mesmo nome que o Dashboard usa ao dar baixa
+    const description = rec && !typed ? `${t.direction === 'out' ? 'Pagamento' : 'Recebimento'}: ${rec.name}` : ((val(t, 'description') || '').trim() || t.description);
     const category_id = val(t, 'category_id');
     const person_id = val(t, 'person_id');
     if (!category_id) { if (!silent) toast.info('Escolha a categoria antes de lançar.'); return false; }
@@ -139,13 +154,13 @@ export default function RevisarPage() {
     try {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) throw new Error('Sessão expirada.');
-      const patch: any = { state: 'done', reviewed_at: new Date().toISOString(), description, category_id, person_id };
+      const patch: any = { state: 'done', reviewed_at: new Date().toISOString(), description, category_id, person_id, recurring_bill_id, recurring_income_id };
       if (t.direction === 'out') {
         const method = paymentMethodFor(t, link);
         const base = {
           category_id, person_id, payment_method: method,
           credit_card_id: method === 'Cartão de Crédito' ? link?.credit_card_id ?? null : null,
-          bank_id: link?.bank_id ?? null, is_fixed: false, status: 'paid', notes: '[Open Finance]', user_id: user.id,
+          bank_id: link?.bank_id ?? null, is_fixed: !!recurring_bill_id, recurring_bill_id, status: 'paid', notes: '[Open Finance]', user_id: user.id,
         };
         const payloads = [];
         if (t.installments_total && t.installments_total > 1) {
@@ -164,7 +179,7 @@ export default function RevisarPage() {
       } else {
         const { data, error } = await supabase.from('incomes').insert([{
           description, amount: Number(t.amount), date: `${t.date}T12:00:00`, category_id, person_id,
-          bank_id: link?.bank_id ?? null, status: 'paid', notes: '[Open Finance]', user_id: user.id,
+          bank_id: link?.bank_id ?? null, recurring_income_id, status: 'paid', notes: '[Open Finance]', user_id: user.id,
         }]).select('id');
         if (error) throw error;
         patch.income_id = data?.[0]?.id ?? null;
@@ -340,6 +355,26 @@ export default function RevisarPage() {
                       <option value="">Pessoa…</option>
                       {people.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
                     </select>
+                    {link?.kind !== 'CREDIT' && (out ? rBills : rIncomes).length > 0 && (() => {
+                      const field = out ? 'recurring_bill_id' : 'recurring_income_id';
+                      const list = out ? rBills : rIncomes;
+                      const current = val(t, field) ?? '';
+                      return (
+                        <select
+                          value={current}
+                          onChange={e => {
+                            const r = list.find((x: any) => x.id === e.target.value);
+                            setEdit(t.id, { [field]: e.target.value || null, ...(r?.category_id ? { category_id: r.category_id } : {}), ...((out ? r?.responsible_id : r?.person_id) ? { person_id: out ? r.responsible_id : r.person_id } : {}) } as Partial<Tx>);
+                          }}
+                          className={cn(fieldClass, 'flex-1 sm:flex-none sm:w-48', current && 'border-accent/50 text-accent')}
+                          aria-label={out ? 'Conta fixa' : 'Receita fixa'}
+                          title={out ? 'Se for uma conta fixa, ela some do "a pagar" do Dashboard' : 'Se for uma receita fixa, ela some do "a receber" do Dashboard'}
+                        >
+                          <option value="">{out ? 'Não é conta fixa' : 'Não é receita fixa'}</option>
+                          {list.map((x: any) => <option key={x.id} value={x.id}>{out ? 'Conta fixa' : 'Receita fixa'}: {x.name} ({brl(Number(x.amount), 0)})</option>)}
+                        </select>
+                      );
+                    })()}
                     <div className="flex items-center gap-2 ml-auto">
                       <button onClick={() => ignore(t)} className="h-9 px-3.5 rounded-full text-sm text-text-secondary hover:text-foreground hover:bg-white/[0.06] inline-flex items-center gap-1.5 cursor-pointer" title={out ? 'Não é gasto (transferência, reembolso…)' : 'Não é receita (transferência, devolução…)'}>
                         <X className="w-4 h-4" /> Ignorar

@@ -62,12 +62,17 @@ const plain = (s: string) => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').
 const letters = (s: string) => plain(s).replace(/[^a-z]/g, '');
 const title = (s: string) => s.toLowerCase().replace(/(^|[\s\-/(])([a-zà-ú])/g, (_m, a, b) => a + b.toUpperCase());
 const tidy = (s: string) => (s || '').replace(/\s+/g, ' ').trim();
-const noDoc = (s: string) => tidy((s || '').replace(/^[\d.\-/\s]+/, ''));
+const noDoc = (s: string) => tidy((s || '').replace(/^[\d.\-/\s]+/, '').replace(/[\s\-–]*[•*\d.\-/]{6,}\s*$/, ''));
 const STOP = new Set(['pix', 'enviado', 'recebido', 'compra', 'debito', 'credito', 'pagamento', 'efetuado', 'de', 'do', 'da', 'dos', 'das', 'e', 'no', 'na', 'em', 'sao', 'paulo', 'bra', 'br', 'ltda', 'sa', 'me', 'eireli', 'parcela', 'transferencia', 'pag', 'pg', 'com']);
 export function keyOf(desc: string) {
   const words = plain(desc).replace(/\(\d+\/\d+\)/g, ' ').replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(w => w.length > 1 && !STOP.has(w));
   return { two: words.slice(0, 2).join(' '), one: words[0] ?? '' };
 }
+// O nome de uma conta/receita fixa aparece no texto do banco? ("Anelise pedras" ~ "Pix Anelize Pedras Ltda")
+const nameMatch = (name: string, text: string) => {
+  const t = letters(text);
+  return plain(name).split(/[^a-z]+/).filter(w => w.length >= 4).some(w => t.includes(w) || t.includes(w.slice(0, 5)));
+};
 const BANKS: [string, RegExp][] = [
   ['inter', /\binter\b/], ['nubank', /nubank|nu pagamentos|nu financeira|\bnu\b/], ['itau', /itau/], ['santander', /santander/],
   ['bradesco', /bradesco/], ['caixa', /caixa/], ['bb', /banco do brasil|\bbb\b/], ['c6', /\bc6\b/], ['picpay', /picpay/],
@@ -94,7 +99,8 @@ function describe(t: any, kind: string, counterpart: string | null) {
     return title(name);
   }
   const method = t.paymentData?.paymentMethod || t.operationType;
-  if (method === 'PIX' && counterpart) return `Pix ${title(counterpart)}`;
+  if (counterpart && (method === 'PIX' || /pix/i.test(raw))) return `Pix ${title(counterpart)}`;
+  if (counterpart && raw.includes('|')) return `Transferência ${title(counterpart)}`;
   const cleaned = raw.replace(/^(pagamento efetuado|compra no d[eé]bito|compra no cr[eé]dito|pagamento de conv[eê]nio|pagamento)\s*-\s*/i, '');
   return cleaned === cleaned.toUpperCase() ? title(cleaned) : cleaned;
 }
@@ -104,23 +110,68 @@ type Row = Record<string, any>;
 async function syncUser(userId: string, sources: any[]) {
   // O que o app já tem (para não duplicar e para sugerir categoria)
   const since = addDays(new Date().toISOString().slice(0, 10), -400);
-  const [exp, inc, links, cards, banks, cats, done, linked] = await Promise.all([
-    admin.from('expenses').select('id, description, amount, date, payment_method, credit_card_id, category_id, person_id').eq('user_id', userId).gte('date', since),
-    admin.from('incomes').select('id, description, amount, date, category_id, person_id').eq('user_id', userId).gte('date', since),
+  const [exp, inc, links, cards, banks, cats, done, linked, rbills, rincs] = await Promise.all([
+    admin.from('expenses').select('id, description, amount, date, payment_method, credit_card_id, category_id, person_id, recurring_bill_id').eq('user_id', userId).gte('date', since),
+    admin.from('incomes').select('id, description, amount, date, category_id, person_id, recurring_income_id').eq('user_id', userId).gte('date', since),
     admin.from('bank_links').select('*').eq('user_id', userId),
     admin.from('credit_cards').select('id, name, bank, bank_id, holder_id').eq('user_id', userId),
     admin.from('banks').select('id, name, person_id').eq('user_id', userId),
     admin.from('categories').select('id, name, type').eq('user_id', userId),
-    admin.from('bank_transactions').select('raw_description, description, direction, category_id, person_id').eq('user_id', userId).eq('state', 'done').not('category_id', 'is', null),
-    admin.from('bank_transactions').select('expense_id, income_id, group_key').eq('user_id', userId),
+    admin.from('bank_transactions').select('raw_description, description, direction, category_id, person_id, recurring_bill_id, recurring_income_id').eq('user_id', userId).eq('state', 'done').not('category_id', 'is', null),
+    admin.from('bank_transactions').select('expense_id, income_id, group_key, date, state, recurring_bill_id, recurring_income_id').eq('user_id', userId),
+    admin.from('recurring_bills').select('id, name, amount, due_day, payment_method, category_id, responsible_id').eq('user_id', userId).eq('active', true),
+    admin.from('recurring_incomes').select('id, name, amount, due_day, category_id, person_id').eq('user_id', userId).eq('active', true),
   ]);
   const expenses = exp.data ?? [], incomes = inc.data ?? [];
   const usedExp = new Set((linked.data ?? []).map(r => r.expense_id).filter(Boolean));
   const usedInc = new Set((linked.data ?? []).map(r => r.income_id).filter(Boolean));
   const knownGroups = new Set((linked.data ?? []).map(r => r.group_key).filter(Boolean));
   const allLinks: Row[] = links.data ?? [];
+  const usedCards = new Set<string>(allLinks.map(l => l.credit_card_id).filter(Boolean));
   const owners = new Set<string>(allLinks.map(l => letters(l.owner || '')).filter(s => s.length > 5));
   const freela = (cats.data ?? []).find(c => c.type === 'income' && /freela/i.test(c.name))?.id ?? null;
+
+  // Contas e receitas fixas: quais já foram pagas/recebidas em cada mês
+  const bills = (rbills.data ?? []).filter(b => !CARD.includes(b.payment_method));
+  const recIncomes = rincs.data ?? [];
+  const settled = new Set<string>(); // `${id}|AAAA-MM`
+  for (const e of expenses) if (e.recurring_bill_id) settled.add(`${e.recurring_bill_id}|${String(e.date).slice(0, 7)}`);
+  for (const i of incomes) if (i.recurring_income_id) settled.add(`${i.recurring_income_id}|${String(i.date).slice(0, 7)}`);
+  for (const r of linked.data ?? []) {
+    if (r.state !== 'new' && r.state !== 'done') continue;
+    if (r.recurring_bill_id) settled.add(`${r.recurring_bill_id}|${String(r.date).slice(0, 7)}`);
+    if (r.recurring_income_id) settled.add(`${r.recurring_income_id}|${String(r.date).slice(0, 7)}`);
+  }
+  // O que você já ligou a uma conta/receita fixa antes ("Inetvip" → Internet)
+  const learnedRec = new Map<string, string>();
+  for (const d of done.data ?? []) {
+    const id = d.recurring_bill_id || d.recurring_income_id;
+    if (id) { const k = keyOf(d.raw_description || d.description).two; if (k) learnedRec.set(`${d.direction}:${k}`, id); }
+  }
+  const pickRecurring = (r: Row) => {
+    const month = r.date.slice(0, 7);
+    const text = `${r.raw_description} ${r.description} ${r.counterpart ?? ''}`;
+    const learned = learnedRec.get(`${r.direction}:${keyOf(r.raw_description || r.description).two}`);
+    if (r.direction === 'out') {
+      const open = bills.filter(b => !settled.has(`${b.id}|${month}`));
+      const byLearn = open.find(b => b.id === learned);
+      if (byLearn) return byLearn;
+      const byName = open.filter(b => nameMatch(b.name, text) && Math.abs(Number(b.amount) - r.amount) <= Math.max(5, Number(b.amount) * 0.3));
+      if (byName.length === 1) return byName[0];
+      const day = Number(r.date.slice(8, 10));
+      const near = open.filter(b => Math.abs(Number(b.amount) - r.amount) <= Number(b.amount) * 0.1 && Math.abs((Number(b.due_day) || day) - day) <= 7);
+      return near.length === 1 ? near[0] : null;
+    }
+    const open = recIncomes.filter(i => !settled.has(`${i.id}|${month}`));
+    const byLearn = open.find(i => i.id === learned);
+    if (byLearn) return byLearn;
+    const same = open.filter(i => Math.abs(Number(i.amount) - r.amount) <= Math.max(1, Number(i.amount) * 0.02));
+    const named = same.filter(i => nameMatch(i.name, text));
+    if (named.length === 1) return named[0];
+    const anyNamed = open.filter(i => nameMatch(i.name, text) && Math.abs(Number(i.amount) - r.amount) <= Number(i.amount) * 0.3);
+    if (anyNamed.length === 1) return anyNamed[0];
+    return same.length === 1 ? same[0] : null;
+  };
 
   // Histórico de categorias: o que você já escolheu para descrições parecidas
   const learn = new Map<string, Map<string, number>>();
@@ -182,7 +233,8 @@ async function syncUser(userId: string, sources: any[]) {
             let cardRow = null;
             if (acc.type === 'CREDIT') {
               const mine = (cards.data ?? []).filter(c => !person || c.holder_id === person);
-              cardRow = mine.find(c => (bankRow && c.bank_id === bankRow.id) || bankKey(c.name) === bk || bankKey(c.bank) === bk) ?? null;
+              cardRow = mine.filter(c => !usedCards.has(c.id)).find(c => (bankRow && c.bank_id === bankRow.id) || bankKey(c.name) === bk || bankKey(c.bank) === bk) ?? null;
+              if (cardRow) usedCards.add(cardRow.id);
             }
             const ins = await admin.from('bank_links').insert({
               user_id: userId, source_id: src.id, pluggy_account_id: acc.id, kind: acc.type === 'CREDIT' ? 'CREDIT' : 'BANK',
@@ -218,7 +270,8 @@ async function syncUser(userId: string, sources: any[]) {
             const value = Number(t.amount) || 0;
             const direction = isCard ? (value >= 0 ? 'out' : 'in') : (t.type === 'DEBIT' || value < 0 ? 'out' : 'in');
             const pd = t.paymentData ?? {};
-            const counterpartRaw = direction === 'out' ? pd.receiver?.name : pd.payer?.name;
+            let counterpartRaw = direction === 'out' ? pd.receiver?.name : pd.payer?.name;
+            if (!counterpartRaw && String(t.description || '').includes('|')) counterpartRaw = String(t.description).split('|').slice(1).join(' ');
             const counterpart = counterpartRaw ? noDoc(counterpartRaw) : null;
             const cc = t.creditCardMetadata ?? {};
             const total = Number(cc.totalInstallments) || null;
@@ -268,13 +321,16 @@ async function syncUser(userId: string, sources: any[]) {
             if (r.direction === 'out') {
               const expected = r.installment_number && r.purchase_date ? addMonths(r.purchase_date, r.installment_number - 1) : r.date;
               const isCard = link.kind === 'CREDIT';
-              const hit = expenses.find(e => !usedExp.has(e.id) && Math.abs(Number(e.amount) - r.amount) < 0.01
+              const dist = (e: Row) => Math.min(daysBetween(String(e.date).slice(0, 10), expected), daysBetween(String(e.date).slice(0, 10), r.date));
+              const hit = expenses.filter(e => !usedExp.has(e.id) && Math.abs(Number(e.amount) - r.amount) < 0.01
                 && (isCard ? CARD.includes(e.payment_method) && (!link.credit_card_id || e.credit_card_id === link.credit_card_id)
                            : !CARD.includes(e.payment_method))
-                && Math.min(daysBetween(String(e.date).slice(0, 10), expected), daysBetween(String(e.date).slice(0, 10), r.date)) <= (isCard ? 7 : 4));
+                && dist(e) <= (isCard ? 7 : 10)).sort((a, b) => dist(a) - dist(b))[0];
               if (hit) { r.state = 'auto'; r.reason = 'Já estava lançado'; r.expense_id = hit.id; usedExp.add(hit.id); }
             } else {
-              const hit = incomes.find(i => !usedInc.has(i.id) && Math.abs(Number(i.amount) - r.amount) < 0.01 && daysBetween(String(i.date).slice(0, 10), r.date) <= 4);
+              // receitas costumam ser lançadas dias depois de cair: janela de 20 dias, a mais próxima
+              const hit = incomes.filter(i => !usedInc.has(i.id) && Math.abs(Number(i.amount) - r.amount) < 0.01 && daysBetween(String(i.date).slice(0, 10), r.date) <= 20)
+                .sort((a, b) => daysBetween(String(a.date).slice(0, 10), r.date) - daysBetween(String(b.date).slice(0, 10), r.date))[0];
               if (hit) { r.state = 'auto'; r.reason = 'Já estava lançado'; r.income_id = hit.id; usedInc.add(hit.id); }
             }
           }
@@ -287,6 +343,14 @@ async function syncUser(userId: string, sources: any[]) {
             const s = suggest(r.description, r.raw_description, r.direction);
             if (s) { r.category_id = s.category_id; if (s.person_id) r.person_id = s.person_id; }
             else if (r.direction === 'in' && freela) r.category_id = freela;
+            if (link.kind === 'CREDIT') continue;
+            const rec = pickRecurring(r);
+            if (rec) {
+              settled.add(`${rec.id}|${r.date.slice(0, 7)}`);
+              if (r.direction === 'out') { r.recurring_bill_id = rec.id; r.person_id = rec.responsible_id ?? r.person_id; }
+              else { r.recurring_income_id = rec.id; r.person_id = rec.person_id ?? r.person_id; }
+              if (rec.category_id) r.category_id = rec.category_id;
+            }
           }
 
           const { error } = await admin.from('bank_transactions').upsert(rows, { onConflict: 'pluggy_id', ignoreDuplicates: true });
