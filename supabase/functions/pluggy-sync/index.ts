@@ -334,7 +334,7 @@ async function syncUser(userId: string, sources: any[]) {
             // Em boleto/convênio o banco às vezes põe você mesmo como recebedor: não é transferência
             if (cp.length > 5 && !/convenio|boleto/.test(text) && [...owners].some(o => o === cp || o.includes(cp) || cp.includes(o))) { r.state = 'auto'; r.reason = 'Transferência entre contas de vocês'; continue; }
             if (/mesma titularidade|entre contas|transferencia interna/.test(text)) { r.state = 'auto'; r.reason = 'Transferência entre contas de vocês'; continue; }
-            if (/aplicacao|resgate|\brdb\b|\bcdb\b|caixinha|porquinho|guardad|poupanca|invest/.test(text)) { r.state = 'auto'; r.reason = 'Aplicação ou resgate de investimento'; continue; }
+            if (/aplicacao|resgat|saldo separado|\brdb\b|\bcdb\b|caixinha|porquinho|guardad|poupanca|invest/.test(text)) { r.state = 'auto'; r.reason = 'Aplicação ou resgate de investimento'; continue; }
           }
           // Estorno: valor que saiu e voltou
           for (const r of rows.filter(x => x.direction === 'in' && /estorno|devolu|cancelad/.test(plain(x.raw_description)))) {
