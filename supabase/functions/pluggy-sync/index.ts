@@ -58,7 +58,7 @@ async function transactions(key: string, accountId: string, from: string) {
 }
 
 // ---------- texto ----------
-const plain = (s: string) => (s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+const plain = (s: string) => (s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 const letters = (s: string) => plain(s).replace(/[^a-z]/g, '');
 const title = (s: string) => s.toLowerCase().replace(/(^|[\s\-/(])([a-zà-ú])/g, (_m, a, b) => a + b.toUpperCase());
 const tidy = (s: string) => (s || '').replace(/\s+/g, ' ').trim();
@@ -121,7 +121,7 @@ async function syncUser(userId: string, sources: any[]) {
     admin.from('banks').select('id, name, person_id').eq('user_id', userId),
     admin.from('categories').select('id, name, type').eq('user_id', userId),
     admin.from('bank_transactions').select('raw_description, description, counterpart, direction, category_id, person_id, recurring_bill_id, recurring_income_id').eq('user_id', userId).eq('state', 'done').not('category_id', 'is', null),
-    admin.from('bank_transactions').select('expense_id, income_id, group_key, date, state, recurring_bill_id, recurring_income_id').eq('user_id', userId),
+    admin.from('bank_transactions').select('expense_id, income_id, group_key, installments_total, date, state, recurring_bill_id, recurring_income_id').eq('user_id', userId),
     admin.from('recurring_bills').select('id, name, amount, due_day, payment_method, category_id, responsible_id').eq('user_id', userId).eq('active', true),
     admin.from('recurring_incomes').select('id, name, amount, due_day, category_id, person_id').eq('user_id', userId).eq('active', true),
     admin.from('investments').select('id, asset_name, type, amount, date, category_id, bank_id, person_id, pluggy_ref, created_at').eq('user_id', userId),
@@ -137,7 +137,10 @@ async function syncUser(userId: string, sources: any[]) {
   const baselined = new Set<string>();             // títulos ligados a um investimento do app nesta rodada
   const usedExp = new Set((linked.data ?? []).map(r => r.expense_id).filter(Boolean));
   const usedInc = new Set((linked.data ?? []).map(r => r.income_id).filter(Boolean));
-  const knownGroups = new Set((linked.data ?? []).map(r => r.group_key).filter(Boolean));
+  // Chave da compra parcelada sem o valor: a 1ª parcela costuma vir com 1 centavo a mais (60,47 e depois 60,46).
+  // Chaves antigas tinham o valor no 3º pedaço; troca por "<parcelas>x" para continuar reconhecendo.
+  const groupKey = (k: string | null, total: number | null) => { if (!k) return null; const p = k.split('|'); return p.length === 4 && !p[2].endsWith('x') ? `${p[0]}|${p[1]}|${total ?? ''}x|${p[3]}` : k; };
+  const knownGroups = new Set((linked.data ?? []).map(r => groupKey(r.group_key, r.installments_total)).filter(Boolean));
   const allLinks: Row[] = links.data ?? [];
   const usedCards = new Set<string>(allLinks.map(l => l.credit_card_id).filter(Boolean));
   const owners = new Set<string>([...allLinks.map(l => letters(l.owner || '')), ...(mates ?? []).map(m => letters(m.counterpart || ''))].filter(s => s.length > 5));
@@ -319,7 +322,7 @@ async function syncUser(userId: string, sources: any[]) {
               counterpart: counterpart ? title(counterpart) : null,
               installment_number: total && total > 1 ? number : null, installments_total: total && total > 1 ? total : null,
               purchase_date: purchase,
-              group_key: total && total > 1 ? `${link.id}|${purchase ?? ''}|${amount}|${letters(description)}` : null,
+              group_key: total && total > 1 ? `${link.id}|${purchase ?? ''}|${total}x|${letters(description)}` : null,
               state: 'new', reason: null, pending, person_id: link.person_id ?? src.person_id ?? null,
             });
           }
@@ -347,7 +350,13 @@ async function syncUser(userId: string, sources: any[]) {
           for (const r of rows) if (r.group_key && r.state === 'new') groups.set(r.group_key, [...(groups.get(r.group_key) ?? []), r]);
           for (const [g, list] of groups) {
             list.sort((a, b) => (a.installment_number ?? 0) - (b.installment_number ?? 0));
-            list.forEach((r, i) => { if (i > 0 || knownGroups.has(g)) { r.state = 'auto'; r.reason = 'Outra parcela da mesma compra'; } });
+            // Duas compras iguais no mesmo dia repetem o número da parcela: a segunda continua aparecendo
+            const seen = new Set<number | null>();
+            list.forEach((r, i) => {
+              const again = seen.has(r.installment_number); seen.add(r.installment_number);
+              if (again) return;
+              if (i > 0 || knownGroups.has(g)) { r.state = 'auto'; r.reason = 'Outra parcela da mesma compra'; }
+            });
             knownGroups.add(g);
           }
           // Já lançado no app?
