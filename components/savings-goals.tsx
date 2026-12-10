@@ -188,7 +188,7 @@ function Stat({ label, value, note, tone }: { label: string; value: string; note
 
 const EXTRA_STEPS = [500, 1000, 2000];
 
-function GoalCard({ g, current, rows, onEdit, onDelete }: { g: Goal; current: number; rows: InvRow[]; onEdit: () => void; onDelete: () => void }) {
+function GoalCard({ g, current, rows, onEdit, onDelete, bare = false }: { g: Goal; current: number; rows: InvRow[]; onEdit: () => void; onDelete: () => void; bare?: boolean }) {
   const [extra, setExtra] = useState(0);
   const [custom, setCustom] = useState('');
 
@@ -238,7 +238,7 @@ function GoalCard({ g, current, rows, onEdit, onDelete }: { g: Goal; current: nu
     s.months === null ? '' : s.saved === null ? `em ${spanLabel(s.months)}` : s.saved > 0 ? `${spanLabel(s.saved)} antes` : 'no mesmo mês';
 
   return (
-    <div className="card !p-5 flex flex-col gap-4 group">
+    <div className={cn('flex flex-col gap-4 group', !bare && 'card !p-5')}>
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
           <h4 className="font-semibold truncate" title={g.name}>{g.name}</h4>
@@ -373,6 +373,218 @@ function GoalCard({ g, current, rows, onEdit, onDelete }: { g: Goal; current: nu
   );
 }
 
+// ---------- gráfico único das metas ----------
+const GOAL_COLORS = ['var(--color-goal-1)', 'var(--color-goal-2)', 'var(--color-goal-3)', 'var(--color-goal-4)'];
+const tinyMonth = (d: Date) => format(d, 'MMM/yy', { locale: ptBR }).replace('.', '');
+const kLabel = (v: number) =>
+  v >= 1e6 ? `${(v / 1e6).toLocaleString('pt-BR', { maximumFractionDigits: 1 })}M` : `${Math.round(v / 1000)}K`;
+
+// Curva suave passando por todos os pontos (Catmull-Rom → Bézier)
+function smoothPath(p: [number, number][]) {
+  if (!p.length) return '';
+  let d = `M${p[0][0].toFixed(1)},${p[0][1].toFixed(1)}`;
+  for (let i = 0; i < p.length - 1; i++) {
+    const a = p[i - 1] || p[i], b = p[i], c = p[i + 1], e = p[i + 2] || c;
+    d += `C${(b[0] + (c[0] - a[0]) / 6).toFixed(1)},${(b[1] + (c[1] - a[1]) / 6).toFixed(1)} ${(c[0] - (e[0] - b[0]) / 6).toFixed(1)},${(c[1] - (e[1] - b[1]) / 6).toFixed(1)} ${c[0].toFixed(1)},${c[1].toFixed(1)}`;
+  }
+  return d;
+}
+
+type ChartGoal = { g: Goal; color: string; current: number; eta: number | null; hit: number | null };
+type ChartSeries = { key: string; label: string; color: string; start: number; hist: number[]; proj: number[]; goals: ChartGoal[] };
+
+function useWidth() {
+  const ref = React.useRef<HTMLDivElement>(null);
+  const [w, setW] = useState(0);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setW(Math.round(e.contentRect.width)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return [ref, w] as const;
+}
+
+// Saldo de todas as metas numa linha do tempo: de onde estava até hoje (linha cheia que brilha)
+// e a previsão pontilhada até cada meta. Metas que usam os mesmos investimentos dividem a mesma linha.
+function GoalsChart({ series, now, months, start }: { series: ChartSeries[]; now: number; months: number; start: Date }) {
+  const uid = React.useId().replace(/:/g, '');
+  const [wrapRef, W] = useWidth();
+  const [hover, setHover] = useState<number | null>(null);
+  const H = W < 480 ? 210 : 250;
+  const L = 40, R = W - 12, T = 34, B = H - 24;
+  const all = series.flatMap(s => [...s.hist.slice(s.start), ...s.proj, ...s.goals.map(g => g.g.target_amount)]);
+  const top = Math.max(1, ...all) * 1.1;
+  const step = [10e3, 20e3, 25e3, 50e3, 100e3, 200e3, 250e3, 500e3, 1e6, 2e6, 5e6].find(s => top / s <= 4) ?? 1e7;
+  const ticks = Array.from({ length: Math.floor(top / step) }, (_, i) => (i + 1) * step);
+  const x = (i: number) => L + (months ? i / months : 0) * (R - L);
+  const y = (v: number) => T + (1 - v / top) * (B - T);
+  const valueAt = (s: ChartSeries, i: number) => (i < s.start ? null : i <= now ? s.hist[i] : s.proj[i - now] ?? null);
+
+  // Etiquetas das metas: se encostarem, a de baixo sobe um degrau
+  const pills = series.flatMap(s => s.goals.filter(g => g.hit !== null).map(g => {
+    const text = `${g.g.name} · ${tinyMonth(addMonths(start, g.hit!))}`;
+    const w = Math.min(160, text.length * 6.4 + 20);
+    const cx = x(g.hit!), cy = y(g.g.target_amount);
+    return { g, text, w, cx, cy, bx: Math.max(L, Math.min(R - w, cx - w / 2)), by: cy - 32 };
+  })).sort((a, b) => a.bx - b.bx);
+  pills.forEach((p, i) => {
+    for (let j = 0; j < i; j++) {
+      const q = pills[j];
+      if (p.bx < q.bx + q.w + 4 && Math.abs(p.by - q.by) < 22) p.by = q.by - 24;
+    }
+  });
+
+  const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    const i = Math.round(((e.clientX - box.left - L) / (R - L)) * months);
+    setHover(Math.max(0, Math.min(months, i)));
+  };
+  const hv = hover === null ? [] : series.map(s => ({ s, v: valueAt(s, hover) })).filter(r => r.v !== null) as { s: ChartSeries; v: number }[];
+  const hvTop = hv.length ? Math.min(...hv.map(r => y(r.v))) : 0;
+  const multi = series.length > 1;
+
+  return (
+    <div ref={wrapRef} className="relative w-full" style={{ height: H }}>
+      {W > 0 && (
+        <svg
+          width={W}
+          height={H}
+          className="block overflow-visible touch-none select-none"
+          onPointerMove={onMove}
+          onPointerDown={onMove}
+          onPointerLeave={() => setHover(null)}
+          role="img"
+          aria-label={`Saldo das metas até hoje e previsão: ${series.flatMap(s => s.goals).map(g => `${g.g.name} ${g.hit !== null ? `chega em ${monthLabel(addMonths(start, g.hit))}` : 'sem previsão'}`).join('; ')}`}
+        >
+          <defs>
+            <filter id={`glow${uid}`} x="-20%" y="-60%" width="140%" height="220%">
+              <feGaussianBlur stdDeviation="4.5" result="b" />
+              <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
+            </filter>
+            {series.map((s, j) => (
+              <React.Fragment key={s.key}>
+                <linearGradient id={`past${uid}${j}`} x1="0" x2="0" y1="0" y2="1">
+                  <stop offset="0" style={{ stopColor: s.color, stopOpacity: multi ? 0.3 : 0.45 }} />
+                  <stop offset="1" style={{ stopColor: s.color, stopOpacity: 0 }} />
+                </linearGradient>
+                <linearGradient id={`next${uid}${j}`} x1="0" x2="0" y1="0" y2="1">
+                  <stop offset="0" style={{ stopColor: s.color, stopOpacity: 0.12 }} />
+                  <stop offset="1" style={{ stopColor: s.color, stopOpacity: 0 }} />
+                </linearGradient>
+              </React.Fragment>
+            ))}
+          </defs>
+
+          {ticks.map(t => (
+            <g key={t}>
+              <line x1={L} x2={R} y1={y(t)} y2={y(t)} stroke="currentColor" className="text-white/[0.05]" />
+              <text x={L - 8} y={y(t) + 4} fontSize={11} textAnchor="end" fill="var(--color-muted)">{kLabel(t)}</text>
+            </g>
+          ))}
+          {series.flatMap(s => s.goals).map(g => (
+            <line key={g.g.id} x1={L} x2={R} y1={y(g.g.target_amount)} y2={y(g.g.target_amount)} style={{ stroke: g.color }} strokeOpacity={0.4} strokeDasharray="3 5" />
+          ))}
+
+          {series.map((s, j) => {
+            const past = s.hist.slice(s.start).map((v, i) => [x(i + s.start), y(v)] as [number, number]);
+            const next = s.proj.map((v, k) => [x(now + k), y(v)] as [number, number]);
+            const last = now + s.proj.length - 1;
+            return (
+              <g key={s.key}>
+                {next.length > 1 && <path d={`${smoothPath(next)}L${x(last)},${B}L${x(now)},${B}Z`} fill={`url(#next${uid}${j})`} />}
+                {past.length > 1 && <path d={`${smoothPath(past)}L${x(now)},${B}L${x(s.start)},${B}Z`} fill={`url(#past${uid}${j})`} />}
+              </g>
+            );
+          })}
+          {series.map(s => {
+            const past = s.hist.slice(s.start).map((v, i) => [x(i + s.start), y(v)] as [number, number]);
+            const next = s.proj.map((v, k) => [x(now + k), y(v)] as [number, number]);
+            return (
+              <g key={s.key}>
+                {next.length > 1 && <path d={smoothPath(next)} fill="none" style={{ stroke: s.color }} strokeOpacity={0.55} strokeWidth={2.5} strokeDasharray="2 7" strokeLinecap="round" />}
+                {past.length > 1 && <path d={smoothPath(past)} fill="none" style={{ stroke: s.color }} strokeWidth={3.5} strokeLinecap="round" strokeLinejoin="round" filter={`url(#glow${uid})`} />}
+              </g>
+            );
+          })}
+
+          {pills.map(p => (
+            <g key={p.g.g.id}>
+              <circle cx={p.cx} cy={p.cy} r={12} style={{ fill: p.g.color }} opacity={0.16} />
+              <circle cx={p.cx} cy={p.cy} r={5.5} style={{ fill: p.g.color }} filter={`url(#glow${uid})`} />
+              <rect x={p.bx} y={p.by} width={p.w} height={20} rx={10} style={{ fill: p.g.color, stroke: p.g.color }} fillOpacity={0.14} strokeOpacity={0.45} />
+              <text x={p.bx + p.w / 2} y={p.by + 14} fontSize={11} fontWeight={600} textAnchor="middle" style={{ fill: p.g.color }}>{p.text}</text>
+            </g>
+          ))}
+
+          {series.map(s => (
+            <g key={s.key}>
+              <circle cx={x(now)} cy={y(s.hist[now])} r={13} style={{ fill: s.color }} opacity={0.18} />
+              <circle cx={x(now)} cy={y(s.hist[now])} r={6} fill="var(--color-foreground)" style={{ stroke: s.color }} strokeWidth={3} />
+            </g>
+          ))}
+
+          {x(now) - L > 56 && <text x={L} y={H - 4} fontSize={11} fill="var(--color-muted)">{tinyMonth(start)}</text>}
+          <text x={x(now)} y={H - 4} fontSize={11} textAnchor="middle" fill="var(--color-text-secondary)">hoje</text>
+          {R - x(now) > 56 && <text x={R} y={H - 4} fontSize={11} textAnchor="end" fill="var(--color-muted)">{tinyMonth(addMonths(start, months))}</text>}
+
+          {hover !== null && (
+            <g pointerEvents="none">
+              <line x1={x(hover)} x2={x(hover)} y1={T - 10} y2={B} stroke="currentColor" className="text-white/25" />
+              {hv.map(r => <circle key={r.s.key} cx={x(hover)} cy={y(r.v)} r={5} fill="var(--color-foreground)" style={{ stroke: r.s.color }} strokeWidth={2.5} />)}
+            </g>
+          )}
+        </svg>
+      )}
+      {hover !== null && hv.length > 0 && (
+        <div
+          className="absolute pointer-events-none -translate-x-1/2 -translate-y-[115%] rounded-xl bg-background/95 border border-white/[0.12] px-3 py-1.5 text-xs whitespace-nowrap shadow-lg z-10"
+          style={{ left: Math.min(W - 70, Math.max(70, x(hover))), top: hvTop }}
+        >
+          <div className="text-[11px] text-text-secondary">{monthLabel(addMonths(start, hover))}{hover > now ? ' · previsão' : ''}</div>
+          {hv.map(r => (
+            <div key={r.s.key} className="flex items-center gap-1.5 font-semibold text-foreground">
+              <span className="w-2 h-2 rounded-full" style={{ background: r.s.color }} />
+              {multi && <span className="font-normal text-text-secondary">{r.s.label}</span>}
+              {brl(r.v, 0)}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Anel de progresso de uma meta (abre os detalhes)
+function GoalRing({ cg, start, onOpen }: { cg: ChartGoal; start: Date; onOpen: () => void }) {
+  const pct = cg.g.target_amount > 0 ? Math.max(0, Math.min(100, (cg.current / cg.g.target_amount) * 100)) : 0;
+  const r = 17, c = 2 * Math.PI * r;
+  const done = cg.current >= cg.g.target_amount - 0.005;
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="flex items-center gap-3 p-2.5 pr-3 rounded-2xl bg-white/[0.035] border border-white/[0.05] hover:bg-white/[0.06] hover:border-white/[0.1] transition-colors text-left cursor-pointer min-w-0"
+      aria-label={`Ver detalhes da meta ${cg.g.name}`}
+    >
+      <svg width={44} height={44} viewBox="0 0 44 44" className="shrink-0" aria-hidden>
+        <circle cx={22} cy={22} r={r} fill="none" stroke="currentColor" className="text-white/[0.08]" strokeWidth={5} />
+        <circle cx={22} cy={22} r={r} fill="none" style={{ stroke: cg.color }} strokeWidth={5} strokeLinecap="round" strokeDasharray={`${(c * pct) / 100} ${c}`} transform="rotate(-90 22 22)" />
+        <text x={22} y={26} textAnchor="middle" fontSize={11} fontWeight={600} fill="var(--color-foreground)">{Math.floor(pct)}%</text>
+      </svg>
+      <span className="flex flex-col min-w-0">
+        <span className="font-semibold text-sm truncate">{cg.g.name}</span>
+        <span className="text-xs text-text-secondary truncate">
+          {brl(cg.g.target_amount, 0)}
+          {' · '}
+          {done ? 'batida' : cg.hit !== null ? tinyMonth(addMonths(start, cg.hit)) : 'sem previsão'}
+        </span>
+      </span>
+    </button>
+  );
+}
+
 const fieldClass =
   'w-full h-11 bg-white/[0.04] border border-white/[0.10] rounded-xl px-4 text-sm text-foreground focus:outline-none focus:border-accent/60 focus:ring-2 focus:ring-accent/20 transition-all';
 
@@ -391,6 +603,7 @@ export default function SavingsGoals({ refreshKey = 0 }: { refreshKey?: number }
   const [assets, setAssets] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  const [detailId, setDetailId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -435,6 +648,61 @@ export default function SavingsGoals({ refreshKey = 0 }: { refreshKey?: number }
   const totalBalance = useMemo(() => Object.values(balances).reduce((s, v) => s + v, 0), [balances]);
   const goalBalance = (g: Goal) =>
     g.asset_names.length ? g.asset_names.reduce((s, n) => s + (balances[n] || 0), 0) : totalBalance;
+
+  const rowsOf = (g: Goal) => (g.asset_names.length ? invRows.filter(r => g.asset_names.includes(r.asset_name)) : invRows);
+
+  // Linhas do gráfico: metas com os mesmos investimentos dividem a mesma linha
+  const chart = useMemo(() => {
+    const today = new Date();
+    const firstKey = invRows.length ? invRows.map(r => String(r.date).slice(0, 7)).sort()[0] : ym(today);
+    const start = parseISO(`${firstKey}-01`);
+    const now = Math.max(0, differenceInCalendarMonths(today, start));
+    const color = new Map(goals.map((g, i) => [g.id, GOAL_COLORS[i % GOAL_COLORS.length]]));
+    const groups = new Map<string, Goal[]>();
+    goals.forEach(g => {
+      const k = [...g.asset_names].sort().join('|');
+      groups.set(k, [...(groups.get(k) ?? []), g]);
+    });
+    const pre = Array.from(groups.entries()).map(([key, gs]) => {
+      const rows = rowsOf(gs[0]);
+      const hist: number[] = Array(now + 1).fill(0);
+      let first = now;
+      rows.forEach(r => {
+        const i = differenceInCalendarMonths(parseISO(String(r.date).slice(0, 10)), start);
+        if (i > now) return;
+        first = Math.min(first, Math.max(0, i));
+        const v = r.type === 'resgate' ? -Number(r.amount) : Number(r.amount);
+        for (let k = Math.max(0, i); k <= now; k++) hist[k] += v;
+      });
+      const current = goalBalance(gs[0]);
+      hist[now] = current;
+      const pace = paceOf(rows, today);
+      const cgs: ChartGoal[] = gs.map(g => {
+        const eta = monthsToReach(current, g.target_amount, pace.monthly, pace.rate);
+        return { g, color: color.get(g.id)!, current, eta: eta !== null && eta <= 600 ? Math.ceil(eta) : null, hit: null };
+      });
+      return { key, gs, hist, first, pace, current, cgs };
+    });
+    const etas = pre.flatMap(p => p.cgs.map(c => c.eta)).filter((e): e is number => e !== null);
+    const horizon = Math.min(120, etas.length ? Math.max(6, ...etas) : 24);
+    const series: ChartSeries[] = pre.map(p => {
+      p.cgs.forEach(c => { c.hit = c.eta !== null && c.eta <= horizon ? now + c.eta : null; });
+      return {
+        key: p.key,
+        label: p.gs.map(g => g.name).join(' + '),
+        // Uma linha só (ou várias metas na mesma linha) fica no azul de investimento; separadas, cada uma na cor da sua meta
+        color: pre.length === 1 || p.cgs.length > 1 ? 'var(--color-invest)' : p.cgs[0].color,
+        start: p.first,
+        hist: p.hist,
+        proj: Array.from({ length: horizon + 1 }, (_, k) => projectAt(p.current, p.pace.monthly, p.pace.rate, k)),
+        goals: p.cgs,
+      };
+    });
+    const byId = new Map(series.flatMap(s => s.goals).map(c => [c.g.id, c]));
+    return { start, now, months: now + horizon, series, goals: goals.map(g => byId.get(g.id)!).filter(Boolean) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [goals, invRows, balances]);
+  const detail = goals.find(g => g.id === detailId) ?? null;
 
   const openNew = () => {
     setEditing(null);
@@ -513,7 +781,7 @@ export default function SavingsGoals({ refreshKey = 0 }: { refreshKey?: number }
       <div className="flex items-baseline justify-between gap-3">
         <div>
           <h3 className="font-semibold text-lg">Metas</h3>
-          <p className="text-xs text-text-secondary mt-0.5">Progresso pelo saldo atual dos investimentos</p>
+          <p className="text-xs text-text-secondary mt-0.5">Toque numa meta para ver os detalhes</p>
         </div>
         <button
           onClick={openNew}
@@ -537,17 +805,13 @@ export default function SavingsGoals({ refreshKey = 0 }: { refreshKey?: number }
           </span>
         </button>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-4">
-          {goals.map(g => (
-            <GoalCard
-              key={g.id}
-              g={g}
-              current={goalBalance(g)}
-              rows={g.asset_names.length ? invRows.filter(r => g.asset_names.includes(r.asset_name)) : invRows}
-              onEdit={() => openEdit(g)}
-              onDelete={() => setDeleteId(g.id)}
-            />
-          ))}
+        <div className="card !p-5 flex flex-col gap-4">
+          <GoalsChart series={chart.series} now={chart.now} months={chart.months} start={chart.start} />
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
+            {chart.goals.map(cg => (
+              <GoalRing key={cg.g.id} cg={cg} start={chart.start} onOpen={() => setDetailId(cg.g.id)} />
+            ))}
+          </div>
         </div>
       )}
 
@@ -605,6 +869,19 @@ export default function SavingsGoals({ refreshKey = 0 }: { refreshKey?: number }
             </button>
           </div>
         </form>
+      </Modal>
+
+      <Modal isOpen={!!detail} onClose={() => setDetailId(null)} title={detail?.name ?? ''} maxWidth="max-w-lg">
+        {detail && (
+          <GoalCard
+            bare
+            g={detail}
+            current={goalBalance(detail)}
+            rows={rowsOf(detail)}
+            onEdit={() => { setDetailId(null); openEdit(detail); }}
+            onDelete={() => { setDetailId(null); setDeleteId(detail.id); }}
+          />
+        )}
       </Modal>
 
       <Modal isOpen={!!deleteId} onClose={() => setDeleteId(null)} title="Excluir meta">

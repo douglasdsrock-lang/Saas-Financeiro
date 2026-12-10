@@ -21,6 +21,11 @@
   --color-invest: #3F86FF;
   --color-invest-text: #7AAEFF;
   --color-scenario: #00B894; /* simulação nos gráficos (linha tracejada) */
+  /* Uma cor por meta no gráfico de metas */
+  --color-goal-1: #14B88E;
+  --color-goal-2: #CF8A26;
+  --color-goal-3: #9F7CF2;
+  --color-goal-4: #E2609C;
 }
 
 :root {
@@ -55,6 +60,10 @@
   --color-invest: #2563EB;
   --color-invest-text: #1D4ED8;
   --color-scenario: #00876C;
+  --color-goal-1: #00876C;
+  --color-goal-2: #B26B00;
+  --color-goal-3: #7047E0;
+  --color-goal-4: #C2367A;
   --color-white: #16181A;
   /* Cinzas escuros usados como fundo em telas antigas viram superfícies claras */
   --color-neutral-700: #DFE0DA;
