@@ -114,8 +114,8 @@ async function syncUser(userId: string, sources: any[]) {
   // O que o app já tem (para não duplicar e para sugerir categoria)
   const since = addDays(new Date().toISOString().slice(0, 10), -400);
   const [exp, inc, links, cards, banks, cats, done, linked, rbills, rincs, inv, invl] = await Promise.all([
-    admin.from('expenses').select('id, description, amount, date, payment_method, credit_card_id, category_id, person_id, recurring_bill_id').eq('user_id', userId).gte('date', since),
-    admin.from('incomes').select('id, description, amount, date, category_id, person_id, recurring_income_id').eq('user_id', userId).gte('date', since),
+    admin.from('expenses').select('id, description, amount, date, status, payment_method, credit_card_id, category_id, person_id, recurring_bill_id').eq('user_id', userId).gte('date', since),
+    admin.from('incomes').select('id, description, amount, date, status, category_id, person_id, recurring_income_id').eq('user_id', userId).gte('date', since),
     admin.from('bank_links').select('*').eq('user_id', userId),
     admin.from('credit_cards').select('id, name, bank, bank_id, holder_id').eq('user_id', userId),
     admin.from('banks').select('id, name, person_id').eq('user_id', userId),
@@ -360,22 +360,36 @@ async function syncUser(userId: string, sources: any[]) {
             knownGroups.add(g);
           }
           // Já lançado no app?
+          // Lançamento pendente com valor quase igual (previsto: 13º, férias, vale...) também conta: até R$ 2 ou 1% de diferença.
+          // Fora do cartão, o pendente achado vira pago/recebido com o valor e a data do banco.
+          const isCard = link.kind === 'CREDIT';
+          const settle: { table: 'expenses' | 'incomes'; id: string; r: Row }[] = [];
           for (const r of rows) {
             if (r.state !== 'new') continue;
+            const gap = (e: Row) => Math.abs(Number(e.amount) - r.amount);
+            const close = (e: Row) => e.status === 'pending' && !isCard && gap(e) <= Math.max(2, Number(e.amount) * 0.01);
+            const pick = (list: Row[], dist: (e: Row) => number) =>
+              list.filter(e => gap(e) < 0.01).sort((a, b) => dist(a) - dist(b))[0]
+              ?? list.filter(close).sort((a, b) => gap(a) - gap(b) || dist(a) - dist(b))[0];
             if (r.direction === 'out') {
               const expected = r.installment_number && r.purchase_date ? addMonths(r.purchase_date, r.installment_number - 1) : r.date;
-              const isCard = link.kind === 'CREDIT';
               const dist = (e: Row) => Math.min(daysBetween(String(e.date).slice(0, 10), expected), daysBetween(String(e.date).slice(0, 10), r.date));
-              const hit = expenses.filter(e => !usedExp.has(e.id) && Math.abs(Number(e.amount) - r.amount) < 0.01
+              const hit = pick(expenses.filter(e => !usedExp.has(e.id)
                 && (isCard ? CARD.includes(e.payment_method) && (!link.credit_card_id || e.credit_card_id === link.credit_card_id)
                            : !CARD.includes(e.payment_method))
-                && dist(e) <= (isCard ? 7 : 10)).sort((a, b) => dist(a) - dist(b))[0];
-              if (hit) { r.state = 'auto'; r.reason = 'Já estava lançado'; r.expense_id = hit.id; usedExp.add(hit.id); }
+                && dist(e) <= (isCard ? 7 : 10)), dist);
+              if (hit) {
+                r.state = 'auto'; r.reason = 'Já estava lançado'; r.expense_id = hit.id; usedExp.add(hit.id);
+                if (hit.status === 'pending' && !isCard) settle.push({ table: 'expenses', id: hit.id, r });
+              }
             } else {
               // receitas costumam ser lançadas dias depois de cair: janela de 20 dias, a mais próxima
-              const hit = incomes.filter(i => !usedInc.has(i.id) && Math.abs(Number(i.amount) - r.amount) < 0.01 && daysBetween(String(i.date).slice(0, 10), r.date) <= 20)
-                .sort((a, b) => daysBetween(String(a.date).slice(0, 10), r.date) - daysBetween(String(b.date).slice(0, 10), r.date))[0];
-              if (hit) { r.state = 'auto'; r.reason = 'Já estava lançado'; r.income_id = hit.id; usedInc.add(hit.id); }
+              const dist = (i: Row) => daysBetween(String(i.date).slice(0, 10), r.date);
+              const hit = pick(incomes.filter(i => !usedInc.has(i.id) && dist(i) <= 20), dist);
+              if (hit) {
+                r.state = 'auto'; r.reason = 'Já estava lançado'; r.income_id = hit.id; usedInc.add(hit.id);
+                if (hit.status === 'pending') settle.push({ table: 'incomes', id: hit.id, r });
+              }
             }
           }
           // Se a compra foi achada como já lançada, as outras parcelas também
@@ -420,6 +434,13 @@ async function syncUser(userId: string, sources: any[]) {
           const { error } = await admin.from('bank_transactions').upsert(rows, { onConflict: 'pluggy_id', ignoreDuplicates: true });
           if (error) throw error;
           inserted += rows.length;
+          // Pendente que o banco confirmou: fica pago/recebido com o valor e a data de verdade
+          for (const s of settle) {
+            const patch: Row = { status: 'paid', amount: s.r.amount, date: `${s.r.date}T12:00:00`, bank_id: link.bank_id ?? null };
+            if (s.table === 'incomes') patch.received = true;
+            const { error: se } = await admin.from(s.table).update(patch).eq('id', s.id).eq('status', 'pending');
+            if (se) console.error('settle', s.id, se.message);
+          }
           let launched = 0;
           for (const r of autoRows) {
             try { if (await launch(userId, r, link, bills, recIncomes)) launched++; }
