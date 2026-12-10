@@ -8,7 +8,7 @@ import Modal from '@/components/ui/modal';
 import BankLogo from '@/components/bank-logo';
 import { toast } from '@/components/toast';
 import {
-  Check, X, RefreshCcw, Link2, ChevronDown, ChevronUp, AlertCircle, Inbox, Plus, Trash2, Undo2, Clock, Sparkles, Combine,
+  Check, X, RefreshCcw, Link2, ChevronDown, ChevronUp, AlertCircle, Inbox, Plus, Trash2, Undo2, Clock, Sparkles, Combine, Pencil, StickyNote,
 } from 'lucide-react';
 
 // Caixa de revisão: movimentações que vieram do banco (Open Finance / Meu Pluggy).
@@ -70,6 +70,8 @@ export default function RevisarPage() {
   const [syncing, setSyncing] = useState(false);
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [edits, setEdits] = useState<Record<string, Partial<Tx>>>({});
+  // Observação de cada lançamento (undefined = campo fechado)
+  const [obs, setObs] = useState<Record<string, string | undefined>>({});
   const [showHidden, setShowHidden] = useState(false);
   const [connOpen, setConnOpen] = useState(false);
 
@@ -158,6 +160,8 @@ export default function RevisarPage() {
     const description = rec && !typed ? `${t.direction === 'out' ? 'Pagamento' : 'Recebimento'}: ${rec.name}` : ((val(t, 'description') || '').trim() || t.description);
     const category_id = val(t, 'category_id');
     const person_id = val(t, 'person_id');
+    const note = (obs[t.id] || '').trim();
+    const notes = note ? `${note}\n[Open Finance]` : '[Open Finance]';
     if (!category_id) { if (!silent) toast.info('Escolha a categoria antes de lançar.'); return false; }
     if (link?.kind === 'CREDIT' && !link.credit_card_id) {
       if (!silent) { toast.info(`Diga a qual cartão do app o "${link.name}" corresponde.`); setConnOpen(true); }
@@ -173,7 +177,7 @@ export default function RevisarPage() {
         const base = {
           category_id, person_id, payment_method: method,
           credit_card_id: method === 'Cartão de Crédito' ? link?.credit_card_id ?? null : null,
-          bank_id: link?.bank_id ?? null, is_fixed: !!recurring_bill_id, recurring_bill_id, status: 'paid', notes: '[Open Finance]', user_id: user.id,
+          bank_id: link?.bank_id ?? null, is_fixed: !!recurring_bill_id, recurring_bill_id, status: 'paid', notes, user_id: user.id,
         };
         const payloads = [];
         if (t.installments_total && t.installments_total > 1) {
@@ -192,7 +196,7 @@ export default function RevisarPage() {
       } else {
         const { data, error } = await supabase.from('incomes').insert([{
           description, amount: Number(t.amount), date: `${t.date}T12:00:00`, category_id, person_id,
-          bank_id: link?.bank_id ?? null, recurring_income_id, status: 'paid', notes: '[Open Finance]', user_id: user.id,
+          bank_id: link?.bank_id ?? null, recurring_income_id, status: 'paid', notes, user_id: user.id,
         }]).select('id');
         if (error) throw error;
         patch.income_id = data?.[0]?.id ?? null;
@@ -352,12 +356,16 @@ export default function RevisarPage() {
                   <div className="flex items-start gap-3">
                     <BankLogo name={logoName(link)} size={38} className="mt-0.5" />
                     <div className="flex-1 min-w-0">
-                      <input
-                        value={val(t, 'description') ?? ''}
-                        onChange={e => setEdit(t.id, { description: e.target.value })}
-                        className="w-full bg-transparent font-semibold text-[15px] focus:outline-none focus:bg-white/[0.04] rounded-lg -mx-1 px-1 py-0.5"
-                        aria-label="Descrição"
-                      />
+                      <label className="group inline-flex max-w-full items-center gap-1.5 -mx-1 px-1 py-0.5 rounded-lg hover:bg-white/[0.04] focus-within:bg-white/[0.06] cursor-text" title="Toque para trocar o nome">
+                        <input
+                          value={val(t, 'description') ?? ''}
+                          onChange={e => setEdit(t.id, { description: e.target.value })}
+                          size={Math.max(6, (val(t, 'description') ?? '').length)}
+                          className="min-w-0 max-w-full bg-transparent font-semibold text-[15px] focus:outline-none [field-sizing:content]"
+                          aria-label="Nome do lançamento"
+                        />
+                        <Pencil className="w-3.5 h-3.5 shrink-0 text-text-secondary opacity-60 group-hover:opacity-100" />
+                      </label>
                       <p className="text-xs text-text-secondary flex flex-wrap gap-x-2 gap-y-0.5 mt-0.5">
                         <span>{accountLabel(link)}</span>
                         {multi && <span>· parcela {t.installment_number}/{t.installments_total} — lança {remaining === 1 ? 'a última' : `as ${remaining} restantes`}</span>}
@@ -411,7 +419,12 @@ export default function RevisarPage() {
                         </select>
                       );
                     })()}
-                    <div className="flex items-center gap-2 ml-auto">
+                    <div className="flex flex-wrap items-center justify-end gap-2 ml-auto">
+                      {obs[t.id] === undefined && (
+                        <button onClick={() => setObs(o => ({ ...o, [t.id]: '' }))} className="h-9 px-3.5 rounded-full text-sm text-text-secondary hover:text-foreground hover:bg-white/[0.06] inline-flex items-center gap-1.5 cursor-pointer" title="Escrever uma observação que vai junto com o lançamento">
+                          <StickyNote className="w-4 h-4" /> Observação
+                        </button>
+                      )}
                       <button onClick={() => setMatchFor(t)} className="h-9 px-3.5 rounded-full text-sm text-text-secondary hover:text-foreground hover:bg-white/[0.06] inline-flex items-center gap-1.5 cursor-pointer" title={out ? 'Esse pagamento quitou saídas que já estão no app' : 'Esse dinheiro pagou entradas que já estão no app (ex.: dois freelas pagos juntos)'}>
                         <Combine className="w-4 h-4" /> Já está no app
                       </button>
@@ -423,6 +436,23 @@ export default function RevisarPage() {
                       </button>
                     </div>
                   </div>
+                  {obs[t.id] !== undefined && (
+                    <div className="flex items-center gap-2">
+                      <StickyNote className="w-4 h-4 shrink-0 text-text-secondary" />
+                      <input
+                        autoFocus={!obs[t.id]}
+                        value={obs[t.id] ?? ''}
+                        onChange={e => setObs(o => ({ ...o, [t.id]: e.target.value }))}
+                        onKeyDown={e => { if (e.key === 'Escape' && !obs[t.id]) setObs(o => { const n = { ...o }; delete n[t.id]; return n; }); }}
+                        placeholder="Observação (ex.: presente da Ale, dividido com a mãe…)"
+                        className={cn(fieldClass, 'flex-1')}
+                        aria-label="Observação"
+                      />
+                      <button onClick={() => setObs(o => { const n = { ...o }; delete n[t.id]; return n; })} className="h-9 w-9 shrink-0 rounded-full text-text-secondary hover:text-foreground hover:bg-white/[0.06] inline-flex items-center justify-center cursor-pointer" aria-label="Tirar observação">
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}
