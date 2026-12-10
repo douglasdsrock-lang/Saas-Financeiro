@@ -100,16 +100,19 @@ const spanLabel = (n: number) => {
 };
 const pctLabel = (r: number) => `${(r * 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
 
-// Gráfico da projeção: saldo mês a mês até a meta (linha), alvo (tracejado) e prazo (marca vertical)
-function ProjectionChart({ b, a, r, target, months, deadline }: { b: number; a: number; r: number; target: number; months: number; deadline: number | null }) {
+// Gráfico da projeção: saldo mês a mês no ritmo atual (linha cheia) e, se escolhida, a simulação
+// com mais aporte (linha tracejada); alvo tracejado fino e marca vertical no prazo.
+function ProjectionChart({ b, a, r, target, months, deadline, extra }: { b: number; a: number; r: number; target: number; months: number; deadline: number | null; extra: number }) {
   const [hover, setHover] = useState<number | null>(null);
-  const W = 320, H = 96, PAD_T = 8, PAD_B = 18;
-  const points = Array.from({ length: months + 1 }, (_, k) => projectAt(b, a, r, k));
-  const max = Math.max(target, ...points) * 1.04;
-  const min = Math.min(0, ...points);
+  const W = 320, H = 96, PAD_T = 8, PAD_B = 4;
+  const base = Array.from({ length: months + 1 }, (_, k) => projectAt(b, a, r, k));
+  const sim = extra > 0 ? Array.from({ length: months + 1 }, (_, k) => projectAt(b, a + extra, r, k)) : null;
+  const max = Math.max(target, ...base, ...(sim ?? [])) * 1.04;
+  const min = Math.min(0, ...base);
   const x = (k: number) => (months ? (k / months) * W : 0);
   const y = (v: number) => PAD_T + (1 - (v - min) / (max - min || 1)) * (H - PAD_T - PAD_B);
-  const line = points.map((v, k) => `${k ? 'L' : 'M'}${x(k).toFixed(1)},${y(v).toFixed(1)}`).join('');
+  const path = (pts: number[]) => pts.map((v, k) => `${k ? 'L' : 'M'}${x(k).toFixed(1)},${y(v).toFixed(1)}`).join('');
+  const line = path(base);
   const area = `${line}L${W},${H - PAD_B}L0,${H - PAD_B}Z`;
   const today = new Date();
   const at = (k: number) => monthLabel(addMonths(today, k));
@@ -118,41 +121,254 @@ function ProjectionChart({ b, a, r, target, months, deadline }: { b: number; a: 
     setHover(Math.max(0, Math.min(months, Math.round(((e.clientX - box.left) / box.width) * months))));
   };
   return (
-    <div className="relative">
-      <svg
-        viewBox={`0 0 ${W} ${H}`}
-        className="w-full h-24 overflow-visible touch-none"
-        preserveAspectRatio="none"
-        onPointerMove={onMove}
-        onPointerDown={onMove}
-        onPointerLeave={() => setHover(null)}
-        role="img"
-        aria-label={`Projeção do saldo: ${brl(points[months], 0)} em ${at(months)}`}
-      >
-        <path d={area} fill="var(--color-invest)" opacity={0.12} />
-        <line x1={0} x2={W} y1={y(target)} y2={y(target)} stroke="var(--color-text-secondary)" strokeWidth={1} strokeDasharray="4 4" vectorEffect="non-scaling-stroke" />
-        {deadline !== null && deadline > 0 && deadline <= months && (
-          <line x1={x(deadline)} x2={x(deadline)} y1={PAD_T} y2={H - PAD_B} stroke="var(--color-muted)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-        )}
-        <path d={line} fill="none" stroke="var(--color-invest)" strokeWidth={2} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
-        {hover !== null && (
-          <line x1={x(hover)} x2={x(hover)} y1={PAD_T} y2={H - PAD_B} stroke="var(--color-text-secondary)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-        )}
-      </svg>
-      {hover !== null && (
-        <div
-          className="absolute top-0 -translate-x-1/2 -translate-y-full pointer-events-none rounded-lg bg-background/95 border border-white/[0.12] px-2.5 py-1.5 text-[11px] whitespace-nowrap shadow-lg"
-          style={{ left: `${Math.min(88, Math.max(12, (hover / (months || 1)) * 100))}%` }}
-        >
-          <div className="text-text-secondary">{at(hover)}</div>
-          <div className="font-semibold text-foreground">{brl(points[hover], 0)}</div>
+    <div className="flex flex-col gap-1.5">
+      {sim && (
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[11px] text-text-secondary">
+          <span className="inline-flex items-center gap-1.5"><span className="w-4 h-0.5 rounded-full bg-invest" />Ritmo atual</span>
+          <span className="inline-flex items-center gap-1.5">
+            <svg width="16" height="4" aria-hidden><line x1="0" x2="16" y1="2" y2="2" stroke="var(--color-scenario)" strokeWidth="2" strokeDasharray="4 3" /></svg>
+            Com +{brl(extra, 0)}/mês
+          </span>
         </div>
       )}
-      <div className="flex justify-between text-[11px] text-muted mt-0.5">
+      <div className="relative">
+        <svg
+          viewBox={`0 0 ${W} ${H}`}
+          className="w-full h-24 overflow-visible touch-none"
+          preserveAspectRatio="none"
+          onPointerMove={onMove}
+          onPointerDown={onMove}
+          onPointerLeave={() => setHover(null)}
+          role="img"
+          aria-label={`Projeção do saldo: ${brl(base[months], 0)} em ${at(months)}${sim ? `; com mais aporte, ${brl(sim[months], 0)}` : ''}`}
+        >
+          <path d={area} fill="var(--color-invest)" opacity={0.12} />
+          <line x1={0} x2={W} y1={y(target)} y2={y(target)} stroke="var(--color-text-secondary)" strokeWidth={1} strokeDasharray="4 4" vectorEffect="non-scaling-stroke" />
+          {deadline !== null && deadline > 0 && deadline <= months && (
+            <line x1={x(deadline)} x2={x(deadline)} y1={PAD_T} y2={H - PAD_B} stroke="var(--color-muted)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+          )}
+          <path d={line} fill="none" stroke="var(--color-invest)" strokeWidth={2} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+          {sim && (
+            <path d={path(sim)} fill="none" stroke="var(--color-scenario)" strokeWidth={2} strokeDasharray="6 4" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+          )}
+          {hover !== null && (
+            <line x1={x(hover)} x2={x(hover)} y1={PAD_T} y2={H - PAD_B} stroke="var(--color-text-secondary)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+          )}
+        </svg>
+        {hover !== null && (
+          <div
+            className="absolute top-0 -translate-x-1/2 -translate-y-full pointer-events-none rounded-lg bg-background/95 border border-white/[0.12] px-2.5 py-1.5 text-[11px] whitespace-nowrap shadow-lg z-10"
+            style={{ left: `${Math.min(85, Math.max(15, (hover / (months || 1)) * 100))}%` }}
+          >
+            <div className="text-text-secondary">{at(hover)}</div>
+            <div className="font-semibold text-foreground">{sim ? 'Ritmo atual: ' : ''}{brl(base[hover], 0)}</div>
+            {sim && <div className="font-semibold text-foreground">Com +{brl(extra, 0)}: {brl(sim[hover], 0)}</div>}
+          </div>
+        )}
+      </div>
+      <div className="flex justify-between text-[11px] text-muted">
         <span>hoje</span>
         <span>meta {brl(target, 0)} (tracejado)</span>
         <span>{at(months)}</span>
       </div>
+    </div>
+  );
+}
+
+// Um número pequeno do cartão (rótulo, valor e explicação)
+function Stat({ label, value, note, tone }: { label: string; value: string; note?: string; tone?: 'good' }) {
+  return (
+    <div className="flex flex-col gap-0.5 min-w-0">
+      <span className="tag-mono truncate">{label}</span>
+      <span className={cn('font-semibold text-[14px] sm:text-[15px] whitespace-nowrap', tone === 'good' ? 'text-[#00a888]' : 'text-foreground')}>{value}</span>
+      {note && <span className="text-[11px] leading-snug text-text-secondary">{note}</span>}
+    </div>
+  );
+}
+
+const EXTRA_STEPS = [500, 1000, 2000];
+
+function GoalCard({ g, current, rows, onEdit, onDelete }: { g: Goal; current: number; rows: InvRow[]; onEdit: () => void; onDelete: () => void }) {
+  const [extra, setExtra] = useState(0);
+  const [custom, setCustom] = useState('');
+
+  const pct = g.target_amount > 0 ? Math.max(0, Math.min(100, (current / g.target_amount) * 100)) : 0;
+  const missing = Math.max(0, g.target_amount - current);
+  const done = missing <= 0.005;
+
+  // O que já foi feito: quanto saiu do bolso (aportes − resgates) e quanto o dinheiro rendeu
+  const invested = rows.reduce((s, r) => s + (r.type === 'rendimento' ? 0 : r.type === 'resgate' ? -Number(r.amount) : Number(r.amount)), 0);
+  const earned = rows.reduce((s, r) => s + (r.type === 'rendimento' ? Number(r.amount) : 0), 0);
+  const since = rows.length ? rows.map(r => String(r.date).slice(0, 10)).sort()[0] : null;
+
+  let dateLabel = '';
+  let deadlineMonths: number | null = null;
+  if (g.target_date) {
+    dateLabel = monthLabel(parseISO(g.target_date));
+    deadlineMonths = differenceInCalendarMonths(parseISO(g.target_date), new Date());
+  }
+  const late = !!g.target_date && !done && g.target_date < format(new Date(), 'yyyy-MM-dd');
+
+  // Previsão no ritmo atual (aporte médio + rendimento, juros compostos)
+  const pace = paceOf(rows);
+  const eta = done ? 0 : monthsToReach(current, g.target_amount, pace.monthly, pace.rate);
+  const reachable = eta !== null && eta <= 600;
+  const etaMonths = reachable ? Math.ceil(eta!) : null;
+  const need = deadlineMonths !== null && deadlineMonths > 0 && !done ? neededMonthly(current, g.target_amount, pace.rate, deadlineMonths) : null;
+  const onTrack = etaMonths !== null && deadlineMonths !== null && etaMonths <= deadlineMonths;
+  const lateBy = etaMonths !== null && deadlineMonths !== null && deadlineMonths > 0 ? etaMonths - deadlineMonths : 0;
+  // Até bater a meta: quanto ainda sai do bolso e quanto vem de rendimento
+  const futureIn = etaMonths !== null ? pace.monthly * etaMonths : 0;
+  const futureEarn = etaMonths !== null ? Math.max(0, projectAt(current, pace.monthly, pace.rate, etaMonths) - current - futureIn) : 0;
+
+  // E se aportar mais?
+  const scenario = (add: number) => {
+    const n = monthsToReach(current, g.target_amount, pace.monthly + add, pace.rate);
+    const m = n !== null && n <= 600 ? Math.ceil(n) : null;
+    return { add, months: m, saved: m !== null && etaMonths !== null ? etaMonths - m : null };
+  };
+  const steps = (pace.monthly > 10000 ? EXTRA_STEPS.map(s => s * 2.5) : EXTRA_STEPS).map(scenario);
+  const customValue = parseMoney(custom);
+  const customRow = customValue > 0 ? scenario(customValue) : null;
+  const horizon = Math.min(120, Math.max(6, etaMonths ?? 60, deadlineMonths ?? 0));
+
+  const rowLabel = (s: ReturnType<typeof scenario>) =>
+    s.months === null ? 'ainda não chega' : monthLabel(addMonths(new Date(), s.months));
+  const savedLabel = (s: ReturnType<typeof scenario>) =>
+    s.months === null ? '' : s.saved === null ? `em ${spanLabel(s.months)}` : s.saved > 0 ? `${spanLabel(s.saved)} antes` : 'no mesmo mês';
+
+  return (
+    <div className="card !p-5 flex flex-col gap-4 group">
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h4 className="font-semibold truncate" title={g.name}>{g.name}</h4>
+          <p className="text-xs text-text-secondary mt-0.5 truncate">
+            {g.asset_names.length ? g.asset_names.join(', ') : 'Todos os investimentos'}
+          </p>
+        </div>
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button onClick={onEdit} className="w-8 h-8 rounded-full flex items-center justify-center text-text-secondary hover:text-foreground hover:bg-white/[0.08] cursor-pointer" aria-label={`Editar meta ${g.name}`}>
+            <Edit2 className="w-3.5 h-3.5" />
+          </button>
+          <button onClick={onDelete} className="w-8 h-8 rounded-full flex items-center justify-center text-text-secondary hover:text-danger hover:bg-danger/10 cursor-pointer" aria-label={`Excluir meta ${g.name}`}>
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-col gap-2">
+        <div className="flex items-baseline justify-between gap-2">
+          <span className="font-display font-semibold text-[22px] leading-none tracking-tight whitespace-nowrap">{brl(current, 0)}</span>
+          <span className="text-xs text-text-secondary whitespace-nowrap">de {brl(g.target_amount, 0)}</span>
+        </div>
+        <div className="h-2 rounded-full bg-white/[0.07] overflow-hidden" role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100} aria-label={`Progresso da meta ${g.name}`}>
+          <div className={cn('h-full rounded-full', done ? 'bg-[#00a888]' : 'bg-invest shadow-[0_0_10px_var(--color-invest)]')} style={{ width: `${pct}%` }} />
+        </div>
+        <p className="text-xs text-text-secondary">
+          <span className={cn('font-semibold', done ? 'text-[#00a888]' : 'text-foreground')}>{Math.floor(pct)}%</span>
+          {done ? ' · meta batida!' : <> · faltam {brl(missing, 0)}</>}
+          {dateLabel && !done && (late ? <span className="text-danger"> · prazo era {dateLabel}</span> : <> · prazo {dateLabel}</>)}
+        </p>
+      </div>
+
+      {/* O que já foi feito */}
+      <div className="grid grid-cols-3 gap-3 py-3 border-y border-white/[0.07]">
+        <Stat label="Aportado" value={brl(invested, 0)} note={since ? `desde ${monthLabel(parseISO(since))}` : 'nenhum aporte ainda'} />
+        <Stat label="Rendeu" value={`+${brl(earned, 0)}`} tone="good" note={invested > 0 ? `+${pctLabel(earned / invested)} sobre o aportado` : undefined} />
+        <Stat
+          label="Aporte médio"
+          value={`${brl(pace.monthly, 0)}/mês`}
+          note={pace.from ? `média de ${shortMonth(pace.from)}${pace.to !== pace.from ? ` a ${shortMonth(pace.to!)}` : ''}` : 'sem meses fechados'}
+        />
+      </div>
+
+      {!done && (
+        <>
+          <div className="flex flex-col gap-1">
+            <span className="tag-mono">Previsão no ritmo atual</span>
+            {reachable ? (
+              <p className="text-sm">
+                Chega em <span className="font-semibold">{monthLabel(addMonths(new Date(), etaMonths!))}</span>
+                <span className="text-text-secondary"> · daqui a {spanLabel(eta!)}</span>
+              </p>
+            ) : (
+              <p className="text-sm text-danger">Nesse ritmo não chega: falta aporte todo mês.</p>
+            )}
+            {reachable && etaMonths! > 0 && (
+              <p className="text-xs text-text-secondary">
+                Até lá: <span className="text-foreground font-semibold">{brl(futureIn, 0)}</span> em aportes
+                {' '}e <span className="text-[#00a888] font-semibold">+{brl(futureEarn, 0)}</span> de rendimento
+              </p>
+            )}
+            {need !== null && !late && (
+              onTrack ? (
+                <p className="text-xs text-[#00a888] font-semibold">
+                  No ritmo para {dateLabel}
+                  <span className="font-normal text-text-secondary"> · bastariam {brl(Math.max(0, need), 0)}/mês</span>
+                </p>
+              ) : need <= 0 ? (
+                <p className="text-xs text-text-secondary">Só o rendimento já chega lá até {dateLabel}.</p>
+              ) : (
+                <p className="text-xs text-text-secondary">
+                  {lateBy > 0 && <span className="text-danger font-semibold">Atrasa {spanLabel(lateBy)} · </span>}
+                  Para chegar até {dateLabel}: <span className="font-semibold text-foreground">{brl(need, 0)}/mês</span>
+                  {pace.monthly > 0 && need > pace.monthly && <> (+{brl(need - pace.monthly, 0)} do que hoje)</>}
+                </p>
+              )
+            )}
+          </div>
+
+          <ProjectionChart b={current} a={pace.monthly} r={pace.rate} target={g.target_amount} months={horizon} deadline={deadlineMonths} extra={extra} />
+
+          {/* Como acelerar */}
+          <div className="flex flex-col gap-2">
+            <span className="tag-mono">E se aportar mais por mês? Chega em:</span>
+            <div className="flex flex-col">
+              {[...steps, ...(customRow ? [customRow] : [])].map((s, i) => {
+                const on = extra === s.add;
+                return (
+                  <button
+                    key={`${s.add}-${i}`}
+                    type="button"
+                    onClick={() => setExtra(on ? 0 : s.add)}
+                    aria-pressed={on}
+                    className={cn(
+                      'grid grid-cols-[auto_1fr] sm:grid-cols-[auto_1fr_auto] items-center gap-x-3 px-2.5 py-2 -mx-2.5 rounded-lg text-left text-sm transition-colors cursor-pointer',
+                      on ? 'bg-[color-mix(in_srgb,var(--color-scenario)_14%,transparent)]' : 'hover:bg-white/[0.05]'
+                    )}
+                  >
+                    <span className="font-semibold whitespace-nowrap">+{brl(s.add, 0)}/mês</span>
+                    <span className="text-foreground text-right sm:text-left">{rowLabel(s)}</span>
+                    <span className={cn('col-start-2 sm:col-start-auto text-right text-xs whitespace-nowrap', s.saved && s.saved > 0 ? 'text-[#00a888] font-semibold' : 'text-text-secondary')}>{savedLabel(s)}</span>
+                  </button>
+                );
+              })}
+            </div>
+            <label className="flex items-center gap-2 text-xs text-text-secondary">
+              Outro valor a mais:
+              <span className="relative">
+                <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-text-secondary">R$</span>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={custom}
+                  onChange={e => { setCustom(e.target.value); const v = parseMoney(e.target.value); setExtra(v > 0 ? v : 0); }}
+                  placeholder="3.000"
+                  className="w-28 h-8 bg-white/[0.04] border border-white/[0.10] rounded-lg pl-8 pr-2 text-sm text-foreground focus:outline-none focus:border-accent/60"
+                  aria-label={`Outro valor a mais por mês para a meta ${g.name}`}
+                />
+              </span>
+              <span>por mês</span>
+            </label>
+          </div>
+
+          <p className="text-[11px] text-muted leading-relaxed">
+            {pace.from
+              ? <>Conta feita com {brl(pace.monthly, 0)}/mês de aporte (média de {shortMonth(pace.from)}{pace.to !== pace.from ? ` a ${shortMonth(pace.to!)}` : ''}) e rendimento de {pctLabel(pace.rate)} ao mês, com juros compostos. Toque numa linha para ver no gráfico.</>
+              : <>Ainda não há meses fechados de histórico: a conta usa só o saldo de hoje, sem aportes nem rendimento.</>}
+          </p>
+        </>
+      )}
     </div>
   );
 }
@@ -322,112 +538,16 @@ export default function SavingsGoals({ refreshKey = 0 }: { refreshKey?: number }
         </button>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-4">
-          {goals.map(g => {
-            const current = goalBalance(g);
-            const pct = g.target_amount > 0 ? Math.max(0, Math.min(100, (current / g.target_amount) * 100)) : 0;
-            const missing = Math.max(0, g.target_amount - current);
-            const done = missing <= 0.005;
-            let dateLabel = '';
-            let deadlineMonths: number | null = null;
-            if (g.target_date) {
-              const d = parseISO(g.target_date);
-              dateLabel = monthLabel(d);
-              deadlineMonths = differenceInCalendarMonths(d, new Date());
-            }
-            const late = !!g.target_date && !done && g.target_date < format(new Date(), 'yyyy-MM-dd');
-            // Previsão com o ritmo atual (aporte médio + rendimento, juros compostos)
-            const pace = paceOf(g.asset_names.length ? invRows.filter(r => g.asset_names.includes(r.asset_name)) : invRows);
-            const eta = done ? 0 : monthsToReach(current, g.target_amount, pace.monthly, pace.rate);
-            const reachable = eta !== null && eta <= 600;
-            const etaDate = reachable ? addMonths(new Date(), Math.ceil(eta!)) : null;
-            const need = deadlineMonths !== null && deadlineMonths > 0 && !done ? neededMonthly(current, g.target_amount, pace.rate, deadlineMonths) : null;
-            const onTrack = reachable && deadlineMonths !== null && Math.ceil(eta!) <= deadlineMonths;
-            const lateBy = reachable && deadlineMonths !== null && deadlineMonths > 0 ? Math.ceil(eta!) - deadlineMonths : 0;
-            const horizon = Math.min(120, Math.max(6, reachable ? Math.ceil(eta!) : 0, deadlineMonths ?? 0, reachable ? 0 : 60));
-            return (
-              <div key={g.id} className="card !p-5 flex flex-col gap-3 group">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <h4 className="font-semibold truncate" title={g.name}>{g.name}</h4>
-                    <p className="text-xs text-text-secondary mt-0.5 truncate">
-                      {g.asset_names.length ? g.asset_names.join(', ') : 'Todos os investimentos'}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-0.5 shrink-0">
-                    <button onClick={() => openEdit(g)} className="w-8 h-8 rounded-full flex items-center justify-center text-text-secondary hover:text-foreground hover:bg-white/[0.08] cursor-pointer" aria-label={`Editar meta ${g.name}`}>
-                      <Edit2 className="w-3.5 h-3.5" />
-                    </button>
-                    <button onClick={() => setDeleteId(g.id)} className="w-8 h-8 rounded-full flex items-center justify-center text-text-secondary hover:text-danger hover:bg-danger/10 cursor-pointer" aria-label={`Excluir meta ${g.name}`}>
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="font-display font-semibold text-[22px] leading-none tracking-tight whitespace-nowrap">{brl(current, 0)}</span>
-                  <span className="text-xs text-text-secondary whitespace-nowrap">de {brl(g.target_amount, 0)}</span>
-                </div>
-                <div
-                  className="h-2 rounded-full bg-white/[0.07] overflow-hidden"
-                  role="progressbar"
-                  aria-valuenow={Math.round(pct)}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-label={`Progresso da meta ${g.name}`}
-                >
-                  <div
-                    className={cn('h-full rounded-full', done ? 'bg-[#00a888]' : 'bg-invest shadow-[0_0_10px_var(--color-invest)]')}
-                    style={{ width: `${pct}%` }}
-                  />
-                </div>
-                <p className="text-xs text-text-secondary">
-                  <span className={cn('font-semibold', done ? 'text-[#00a888]' : 'text-foreground')}>{Math.floor(pct)}%</span>
-                  {done ? ' · meta batida!' : <> · faltam {brl(missing, 0)}</>}
-                  {dateLabel && !done && (
-                    late
-                      ? <span className="text-danger"> · prazo era {dateLabel}</span>
-                      : <> · prazo {dateLabel}</>
-                  )}
-                </p>
-
-                {!done && (
-                  <div className="flex flex-col gap-3 pt-3 border-t border-white/[0.07]">
-                    <div className="flex flex-col gap-1">
-                      <span className="tag-mono">Previsão</span>
-                      {reachable ? (
-                        <p className="text-sm">
-                          Chega em <span className="font-semibold">{monthLabel(etaDate!)}</span>
-                          <span className="text-text-secondary"> · daqui a {spanLabel(eta!)}</span>
-                        </p>
-                      ) : (
-                        <p className="text-sm text-danger">Nesse ritmo não chega: falta aporte todo mês.</p>
-                      )}
-                      {need !== null && !late && (
-                        onTrack ? (
-                          <p className="text-xs text-[#00a888] font-semibold">
-                            No ritmo para {dateLabel}
-                            <span className="font-normal text-text-secondary"> · bastariam {brl(Math.max(0, need), 0)}/mês</span>
-                          </p>
-                        ) : need <= 0 ? (
-                          <p className="text-xs text-text-secondary">Só o rendimento já chega lá até {dateLabel}.</p>
-                        ) : (
-                          <p className="text-xs text-text-secondary">
-                            {lateBy > 0 && <span className="text-danger font-semibold">Atrasa {spanLabel(lateBy)} · </span>}
-                            Para chegar até {dateLabel}: <span className="font-semibold text-foreground">{brl(need, 0)}/mês</span>
-                          </p>
-                        )
-                      )}
-                    </div>
-                    <ProjectionChart b={current} a={pace.monthly} r={pace.rate} target={g.target_amount} months={horizon} deadline={deadlineMonths} />
-                    <p className="text-[11px] text-muted leading-relaxed">
-                      {pace.from
-                        ? <>Conta feita com {brl(pace.monthly, 0)}/mês de aporte (média de {shortMonth(pace.from)}{pace.to !== pace.from ? ` a ${shortMonth(pace.to!)}` : ''}) e rendimento de {pctLabel(pace.rate)} ao mês, com juros compostos.</>
-                        : <>Ainda não há meses fechados de histórico: a conta usa só o saldo de hoje, sem aportes nem rendimento.</>}
-                    </p>
-                  </div>
-                )}
-              </div>
-            );
-          })}
+          {goals.map(g => (
+            <GoalCard
+              key={g.id}
+              g={g}
+              current={goalBalance(g)}
+              rows={g.asset_names.length ? invRows.filter(r => g.asset_names.includes(r.asset_name)) : invRows}
+              onEdit={() => openEdit(g)}
+              onDelete={() => setDeleteId(g.id)}
+            />
+          ))}
         </div>
       )}
 

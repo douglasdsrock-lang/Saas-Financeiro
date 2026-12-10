@@ -20,6 +20,7 @@
   --color-danger: #FF5C5C;
   --color-invest: #3F86FF;
   --color-invest-text: #7AAEFF;
+  --color-scenario: #00B894; /* simulação nos gráficos (linha tracejada) */
 }
 
 :root {
@@ -53,6 +54,7 @@
   --color-danger: #E5484D;
   --color-invest: #2563EB;
   --color-invest-text: #1D4ED8;
+  --color-scenario: #00876C;
   --color-white: #16181A;
   /* Cinzas escuros usados como fundo em telas antigas viram superfícies claras */
   --color-neutral-700: #DFE0DA;
