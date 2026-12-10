@@ -283,6 +283,11 @@ async function syncUser(userId: string, sources: any[]) {
             if (acc.owner && letters(acc.owner).length > 5) owners.add(letters(acc.owner));
           }
           if (link.ignored) continue;
+          // Saldo da conta como o banco informa, com a hora em que o banco atualizou (o Início mostra)
+          if (acc.balance != null) {
+            const at = item.body.lastUpdatedAt ? new Date(item.body.lastUpdatedAt).toISOString() : new Date().toISOString();
+            await admin.from('bank_links').update({ balance: Number(acc.balance) || 0, balance_at: at }).eq('id', link.id);
+          }
 
           const list = await transactions(key, acc.id, from);
           if (!list.length) continue;

@@ -38,6 +38,7 @@ import { supabase } from '@/lib/supabase';
 import { handleSupabaseError } from '@/lib/utils';
 import { format, startOfMonth, endOfMonth, subMonths, addMonths, subDays, addDays, isSameMonth, differenceInCalendarDays, parseISO } from 'date-fns';
 import { getBillCycle, clampedDate } from '@/lib/finance';
+import BankLogo from '@/components/bank-logo';
 import { useChartColors } from '@/components/theme-provider';
 import { ptBR } from 'date-fns/locale';
 import { toast } from '@/components/toast';
@@ -844,6 +845,36 @@ export default function DashboardPage() {
   useEffect(() => {
     fetchDashboardData();
   }, [fetchDashboardData]);
+
+  // Saldo das contas: o que o banco informou na última busca do Open Finance (não depende do mês escolhido)
+  const [accountBalances, setAccountBalances] = useState<any[]>([]);
+  useEffect(() => {
+    (async () => {
+      const [{ data: links }, { data: bankRows }] = await Promise.all([
+        supabase.from('bank_links').select('id, name, number, bank_id, person_id, balance, balance_at').eq('kind', 'BANK').eq('ignored', false).not('balance', 'is', null),
+        supabase.from('banks').select('id, name, people:person_id(name)'),
+      ]);
+      // A mesma conta conectada duas vezes (mesmo banco e número) conta uma vez só: fica a atualizada por último
+      const unique = new Map<string, any>();
+      for (const l of links ?? []) {
+        const k = `${l.bank_id}|${l.number ?? l.id}`;
+        const prev = unique.get(k);
+        if (!prev || String(l.balance_at ?? '') > String(prev.balance_at ?? '')) unique.set(k, l);
+      }
+      setAccountBalances(Array.from(unique.values()).map((l: any) => {
+        const bank = (bankRows ?? []).find((b: any) => b.id === l.bank_id) as any;
+        return { ...l, bankName: bank?.name ?? l.name, person: bank?.people?.name ?? null, balance: Number(l.balance) };
+      }).sort((a: any, b: any) => b.balance - a.balance));
+    })();
+  }, []);
+  const accountsTotal = accountBalances.reduce((s, a) => s + a.balance, 0);
+  const balanceWhen = (iso: string | null) => {
+    if (!iso) return '';
+    const d = new Date(iso);
+    const days = differenceInCalendarDays(new Date(), d);
+    const hm = format(d, 'HH:mm');
+    return days === 0 ? `hoje às ${hm}` : days === 1 ? `ontem às ${hm}` : format(d, 'dd/MM');
+  };
 
   const handlePayBill = async (bill: any, opts?: PayOpts): Promise<boolean> => {
     try {
@@ -1949,6 +1980,32 @@ export default function DashboardPage() {
               </div>
             )}
           </div>
+          {/* Saldo nas contas */}
+          {accountBalances.length > 0 && (
+            <div className="card xl:col-span-12 flex flex-col gap-3">
+              <div className="flex flex-wrap justify-between items-baseline gap-3">
+                <div>
+                  <h2 className="font-semibold text-[22px]">Saldo nas contas</h2>
+                  <p className="text-xs text-text-secondary mt-1">O que está parado em cada conta agora, como o banco informou na última busca (fora investimentos e caixinhas)</p>
+                </div>
+                <span className={`font-display font-semibold text-2xl ${accountsTotal < 0 ? 'text-danger' : ''}`}>{brl(accountsTotal)}</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+                {accountBalances.map(a => (
+                  <div key={a.id} className="border border-white/[0.10] rounded-[14px] p-3.5 flex items-center gap-3 min-w-0">
+                    <BankLogo name={a.bankName} size={36} />
+                    <div className="flex-1 min-w-0">
+                      <div className="text-sm font-semibold truncate">{a.bankName}</div>
+                      {a.person && <div className="text-xs text-text-secondary truncate">{a.person}</div>}
+                      {a.balance_at && <div className="text-[11px] text-muted truncate" title={`Saldo informado pelo banco ${balanceWhen(a.balance_at)}`}>{balanceWhen(a.balance_at)}</div>}
+                    </div>
+                    <span className={`font-display font-semibold text-lg whitespace-nowrap ${a.balance < 0 ? 'text-danger' : ''}`}>{brl(a.balance)}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Cartões */}
           <div className="card xl:col-span-12 flex flex-col gap-3">
             <h2 className="font-semibold text-[22px]">Cartões</h2>

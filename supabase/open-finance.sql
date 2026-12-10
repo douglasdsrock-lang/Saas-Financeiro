@@ -122,3 +122,6 @@ alter table public.bank_transactions
   add column if not exists auto_launched boolean not null default false,
   add column if not exists created_ids uuid[];
 create index if not exists bank_transactions_auto_idx on public.bank_transactions (user_id, created_at desc) where auto_launched;
+
+-- Saldo de cada conta como o banco informa (a busca diária atualiza; o Início mostra)
+alter table public.bank_links add column if not exists balance numeric, add column if not exists balance_at timestamptz;
