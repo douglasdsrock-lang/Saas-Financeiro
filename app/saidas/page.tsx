@@ -42,6 +42,8 @@ export default function SaidasPage() {
 
   // Reference month for credit card cycles (defaults to current month: YYYY-MM)
   const [referenceMonth, setReferenceMonth] = useState(format(new Date(), 'yyyy-MM'));
+  // "Todos os cartões": ver pelas faturas do mês (cada cartão com o seu fechamento) ou por um período de datas
+  const [allCardsBy, setAllCardsBy] = useState<'fatura' | 'periodo'>('fatura');
 
   // Bulk Selection States
   const [selectedExpenseIds, setSelectedExpenseIds] = useState<string[]>([]);
@@ -173,7 +175,18 @@ export default function SaidasPage() {
         }
       }
 
-      if (startQueryDate && endQueryDate) {
+      if (activeTab === 'credit_card' && !filters.credit_card_id && allCardsBy === 'fatura' && creditCards.length > 0) {
+        // Faturas do mês de todos os cartões: cada cartão com o seu período de compras
+        const [y, m] = referenceMonth.split('-').map(Number);
+        const monthStart = format(new Date(y, m - 1, 1), 'yyyy-MM-dd');
+        const monthEnd = format(new Date(y, m, 0), 'yyyy-MM-dd');
+        const parts = creditCards.map(cc => {
+          const cy = getCardCycle(cc, referenceMonth);
+          return `and(credit_card_id.eq.${cc.id},date.gte.${cy.start},date.lte.${cy.end})`;
+        });
+        parts.push(`and(credit_card_id.is.null,date.gte.${monthStart},date.lte.${monthEnd})`);
+        query = query.or(parts.join(','));
+      } else if (startQueryDate && endQueryDate) {
         query = query.gte('date', startQueryDate).lte('date', endQueryDate);
       }
       
@@ -194,7 +207,7 @@ export default function SaidasPage() {
     } finally {
       setLoading(false);
     }
-  }, [filters, activeTab, referenceMonth, creditCards]);
+  }, [filters, activeTab, referenceMonth, creditCards, allCardsBy]);
 
   const fetchMonthlyExpenses = React.useCallback(async () => {
     try {
@@ -667,6 +680,12 @@ export default function SaidasPage() {
     const d = new Date(refDate.getFullYear(), refDate.getMonth() + delta, 1);
     setReferenceMonth(format(d, 'yyyy-MM'));
   };
+  const allCardsMode = isCardTab && !filters.credit_card_id && allCardsBy === 'fatura' && creditCards.length > 0;
+  const allCardsBills = allCardsMode ? creditCards.map((cc, idx) => ({
+    card: cc, idx, cycle: getCardCycle(cc, referenceMonth || format(new Date(), 'yyyy-MM')),
+    total: data.filter(i => i.credit_card_id === cc.id).reduce((s, i) => s + Number(i.amount), 0),
+  })) : [];
+  const noCardTotal = allCardsMode ? data.filter(i => !i.credit_card_id).reduce((s, i) => s + Number(i.amount), 0) : 0;
   const cardUsedPct = selectedCard && Number(selectedCard.limit_amount) > 0
     ? Math.min(100, Math.round((total / Number(selectedCard.limit_amount)) * 100))
     : null;
@@ -713,7 +732,7 @@ export default function SaidasPage() {
               ) : (
                 <>
                   <span className="font-extrabold">{brl(total, 0)}</span>
-                  {selectedCard ? ` na fatura ${selectedCard.name}.` : isCardTab ? ' no cartão.' : ' em outros gastos.'}
+                  {selectedCard ? ` na fatura ${selectedCard.name}.` : allCardsMode ? ` nas faturas de ${refDate.toLocaleString('pt-BR', { month: 'long' })}.` : isCardTab ? ' no cartão.' : ' em outros gastos.'}
                 </>
               )}
             </h1>
@@ -845,6 +864,46 @@ export default function SaidasPage() {
           </section>
         )}
 
+        {/* Faturas do mês de todos os cartões */}
+        {allCardsMode && (
+          <section className="card !p-5 flex flex-col gap-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-1">
+                <button onClick={() => shiftRefMonth(-1)} className="w-8 h-8 rounded-full hover:bg-white/[0.06] flex items-center justify-center text-text-secondary hover:text-foreground cursor-pointer" aria-label="Faturas do mês anterior">
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <h2 className="font-semibold text-lg min-w-[220px] text-center">Faturas de {refLabel}</h2>
+                <button onClick={() => shiftRefMonth(1)} className="w-8 h-8 rounded-full hover:bg-white/[0.06] flex items-center justify-center text-text-secondary hover:text-foreground cursor-pointer" aria-label="Faturas do próximo mês">
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+              <button onClick={() => setAllCardsBy('periodo')} className="text-sm text-text-secondary hover:text-foreground underline-offset-4 hover:underline cursor-pointer">
+                Filtrar por datas
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
+              {allCardsBills.map(({ card, idx, cycle: cy, total: t }) => (
+                <button
+                  key={card.id}
+                  onClick={() => setFilters({ ...filters, credit_card_id: card.id })}
+                  className="flex items-center gap-3 rounded-2xl border border-white/[0.08] hover:bg-white/[0.03] px-3.5 py-3 text-left cursor-pointer min-w-0"
+                  title={`Compras de ${formatDate(cy.start)} a ${formatDate(cy.end)}`}
+                >
+                  <BankLogo name={findBrazilBank(card.bank) ? card.bank : card.name} color={findBrazilBank(card.bank) || findBrazilBank(card.name) ? null : CAT_COLORS[idx % CAT_COLORS.length]} size={36} />
+                  <span className="flex-1 min-w-0">
+                    <span className="block text-sm font-medium truncate">{card.name}</span>
+                    <span className="block text-xs text-text-secondary">vence {formatDate(cy.due)}</span>
+                  </span>
+                  <span className={cn('font-display font-semibold whitespace-nowrap', t > 0 ? 'text-danger' : 'text-text-secondary')}>{firstLoad ? '…' : brl(t)}</span>
+                </button>
+              ))}
+            </div>
+            {noCardTotal > 0 && (
+              <p className="text-xs text-text-secondary">+ {brl(noCardTotal)} em compras no cartão sem cartão escolhido (contadas pelo mês de {refDate.toLocaleString('pt-BR', { month: 'long' })}).</p>
+            )}
+          </section>
+        )}
+
         {/* Números do período */}
         <section className="grid grid-cols-2 xl:grid-cols-4 gap-4">
           <div className="card !p-5 flex flex-col gap-2">
@@ -877,7 +936,12 @@ export default function SaidasPage() {
           <div className="xl:col-span-9 flex flex-col gap-4 min-w-0">
             {/* Filtros */}
             <div className="card !p-3 flex flex-wrap gap-2.5 items-center">
-              {(!isCardTab || !filters.credit_card_id) && (
+              {isCardTab && !filters.credit_card_id && allCardsBy === 'periodo' && creditCards.length > 0 && (
+                <button onClick={() => setAllCardsBy('fatura')} className={cn(fieldClass, 'inline-flex items-center gap-2')}>
+                  <CreditCard className="w-4 h-4" /> Ver por fatura
+                </button>
+              )}
+              {(!isCardTab || (!filters.credit_card_id && !allCardsMode)) && (
                 <div className="flex items-center gap-2 w-full sm:w-auto">
                   <input
                     type="date"
