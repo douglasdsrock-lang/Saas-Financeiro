@@ -1,0 +1,545 @@
+'use client';
+
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { supabase } from '@/lib/supabase';
+import { cn } from '@/lib/utils';
+import SidebarLayout from '@/components/sidebar-layout';
+import Modal from '@/components/ui/modal';
+import BankLogo from '@/components/bank-logo';
+import { toast } from '@/components/toast';
+import {
+  Check, X, RefreshCcw, Link2, ChevronDown, ChevronUp, AlertCircle, Inbox, Plus, Trash2, Undo2, Clock,
+} from 'lucide-react';
+
+// Caixa de revisão: movimentações que vieram do banco (Open Finance / Meu Pluggy).
+// Nada vira saída ou entrada sem você confirmar aqui.
+
+type Tx = {
+  id: string; link_id: string; date: string; description: string; raw_description: string | null; amount: number;
+  direction: 'out' | 'in'; method: string | null; counterpart: string | null; installment_number: number | null;
+  installments_total: number | null; purchase_date: string | null; group_key: string | null; state: string;
+  reason: string | null; category_id: string | null; person_id: string | null; pending: boolean;
+  expense_id: string | null; income_id: string | null;
+};
+type Link = {
+  id: string; source_id: string; kind: 'BANK' | 'CREDIT'; name: string; number: string | null; owner: string | null;
+  bank_id: string | null; credit_card_id: string | null; person_id: string | null; ignored: boolean;
+};
+type Source = {
+  id: string; label: string; person_id: string | null; client_id_hint: string; secret_created_on: string;
+  item_ids: string[]; sync_from: string; last_sync_at: string | null; last_error: string | null;
+};
+
+const brl = (n: number, decimals = 2) =>
+  `R$ ${Number(n || 0).toLocaleString('pt-BR', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
+const ddmm = (d: string) => { const [y, m, dd] = d.slice(0, 10).split('-'); return `${dd}/${m}/${y.slice(2)}`; };
+const addMonths = (d: string, n: number) => {
+  const [y, m, dd] = d.split('-').map(Number);
+  const last = new Date(Date.UTC(y, m - 1 + n + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m - 1 + n, Math.min(dd, last))).toISOString().slice(0, 10);
+};
+const daysSince = (d: string) => Math.floor((Date.now() - Date.parse(d)) / 86400000);
+const fieldClass = 'h-9 bg-white/[0.04] border border-white/[0.10] rounded-full px-3 text-sm text-foreground focus:outline-none focus:border-accent/60 focus:ring-2 focus:ring-accent/20 transition-all cursor-pointer min-w-0';
+
+function paymentMethodFor(t: Tx, link?: Link) {
+  if (link?.kind === 'CREDIT') return 'Cartão de Crédito';
+  const m = (t.method || '').toUpperCase();
+  if (m === 'PIX' || m === 'TED' || m === 'DOC') return 'Pix';
+  if (m === 'BOLETO' || m.includes('CONVENIO')) return 'Boleto';
+  if (/d[eé]bito|compra/i.test(t.raw_description || '')) return 'Cartão de Débito';
+  return 'Pix';
+}
+
+export default function RevisarPage() {
+  const [items, setItems] = useState<Tx[]>([]);
+  const [hidden, setHidden] = useState<Tx[]>([]);
+  const [links, setLinks] = useState<Link[]>([]);
+  const [sources, setSources] = useState<Source[]>([]);
+  const [categories, setCategories] = useState<any[]>([]);
+  const [people, setPeople] = useState<any[]>([]);
+  const [banks, setBanks] = useState<any[]>([]);
+  const [cards, setCards] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [busy, setBusy] = useState<Record<string, boolean>>({});
+  const [edits, setEdits] = useState<Record<string, Partial<Tx>>>({});
+  const [showHidden, setShowHidden] = useState(false);
+  const [connOpen, setConnOpen] = useState(false);
+
+  const load = useCallback(async () => {
+    const [tx, hid, ln, src, cat, ppl, bk, cc] = await Promise.all([
+      supabase.from('bank_transactions').select('*').eq('state', 'new').order('date', { ascending: false }),
+      supabase.from('bank_transactions').select('*').eq('state', 'auto').order('date', { ascending: false }).limit(200),
+      supabase.from('bank_links').select('*').order('created_at'),
+      supabase.rpc('pluggy_sources'),
+      supabase.from('categories').select('id, name, type').order('name'),
+      supabase.from('people').select('id, name').order('name'),
+      supabase.from('banks').select('id, name, color, person_id').order('name'),
+      supabase.from('credit_cards').select('id, name, bank, bank_id, holder_id').order('name'),
+    ]);
+    if (tx.error) toast.error(`Erro ao carregar: ${tx.error.message}`);
+    setItems((tx.data as Tx[]) ?? []);
+    setHidden((hid.data as Tx[]) ?? []);
+    setLinks((ln.data as Link[]) ?? []);
+    setSources((src.data as Source[]) ?? []);
+    setCategories(cat.data ?? []);
+    setPeople(ppl.data ?? []);
+    setBanks(bk.data ?? []);
+    setCards(cc.data ?? []);
+    setLoading(false);
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const linkById = useMemo(() => new Map(links.map(l => [l.id, l])), [links]);
+  const bankById = useMemo(() => new Map(banks.map(b => [b.id, b])), [banks]);
+  const cardById = useMemo(() => new Map(cards.map(c => [c.id, c])), [cards]);
+  const val = <K extends keyof Tx>(t: Tx, k: K): Tx[K] => ((edits[t.id]?.[k] ?? t[k]) as Tx[K]);
+  const setEdit = (id: string, patch: Partial<Tx>) => setEdits(e => ({ ...e, [id]: { ...e[id], ...patch } }));
+
+  const accountLabel = (l?: Link) => {
+    if (!l) return 'Conta';
+    if (l.kind === 'CREDIT') return l.credit_card_id ? `Cartão ${cardById.get(l.credit_card_id)?.name ?? ''}` : `Cartão ${l.name}${l.number ? ` ${l.number}` : ''}`;
+    const b = l.bank_id ? bankById.get(l.bank_id)?.name : null;
+    return `Conta ${b ?? l.name}`;
+  };
+  const logoName = (l?: Link) => {
+    if (!l) return null;
+    if (l.bank_id) return bankById.get(l.bank_id)?.name ?? l.name;
+    if (l.credit_card_id) return cardById.get(l.credit_card_id)?.bank ?? l.name;
+    return l.name;
+  };
+
+  const sync = async (quiet = false) => {
+    setSyncing(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('pluggy-sync', { body: {} });
+      if (error) throw error;
+      await load();
+      if (data?.errors?.length) toast.error(data.errors.join(' · '));
+      else if (!quiet) toast.success(data?.fresh ? `${data.fresh} ${data.fresh === 1 ? 'lançamento novo' : 'lançamentos novos'} do banco.` : 'Nada novo no banco por enquanto.');
+    } catch (e: any) {
+      toast.error(`Não consegui buscar no banco: ${e?.message ?? e}`);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const confirm = async (t: Tx, silent = false) => {
+    const link = linkById.get(t.link_id);
+    const description = (val(t, 'description') || '').trim() || t.description;
+    const category_id = val(t, 'category_id');
+    const person_id = val(t, 'person_id');
+    if (!category_id) { if (!silent) toast.info('Escolha a categoria antes de lançar.'); return false; }
+    if (link?.kind === 'CREDIT' && !link.credit_card_id) {
+      if (!silent) { toast.info(`Diga a qual cartão do app o "${link.name}" corresponde.`); setConnOpen(true); }
+      return false;
+    }
+    setBusy(b => ({ ...b, [t.id]: true }));
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) throw new Error('Sessão expirada.');
+      const patch: any = { state: 'done', reviewed_at: new Date().toISOString(), description, category_id, person_id };
+      if (t.direction === 'out') {
+        const method = paymentMethodFor(t, link);
+        const base = {
+          category_id, person_id, payment_method: method,
+          credit_card_id: method === 'Cartão de Crédito' ? link?.credit_card_id ?? null : null,
+          bank_id: link?.bank_id ?? null, is_fixed: false, status: 'paid', notes: '[Open Finance]', user_id: user.id,
+        };
+        const payloads = [];
+        if (t.installments_total && t.installments_total > 1) {
+          // Lança desta parcela até a última, como o formulário de Saídas faz
+          const start = t.installment_number || 1;
+          const from = t.purchase_date || t.date;
+          for (let i = start; i <= t.installments_total; i++) {
+            payloads.push({ ...base, description: `${description} (${i}/${t.installments_total})`, amount: Number(t.amount), date: `${addMonths(from, i - 1)}T12:00:00` });
+          }
+        } else {
+          payloads.push({ ...base, description, amount: Number(t.amount), date: `${t.date}T12:00:00` });
+        }
+        const { data, error } = await supabase.from('expenses').insert(payloads).select('id');
+        if (error) throw error;
+        patch.expense_id = data?.[0]?.id ?? null;
+      } else {
+        const { data, error } = await supabase.from('incomes').insert([{
+          description, amount: Number(t.amount), date: `${t.date}T12:00:00`, category_id, person_id,
+          bank_id: link?.bank_id ?? null, status: 'paid', notes: '[Open Finance]', user_id: user.id,
+        }]).select('id');
+        if (error) throw error;
+        patch.income_id = data?.[0]?.id ?? null;
+      }
+      const { error: upErr } = await supabase.from('bank_transactions').update(patch).eq('id', t.id);
+      if (upErr) throw upErr;
+      setItems(list => list.filter(x => x.id !== t.id));
+      if (!silent) toast.success(t.direction === 'out' ? 'Saída lançada.' : 'Entrada lançada.');
+      return true;
+    } catch (e: any) {
+      toast.error(`Erro ao lançar: ${e?.message ?? e}`);
+      return false;
+    } finally {
+      setBusy(b => ({ ...b, [t.id]: false }));
+    }
+  };
+
+  const ignore = async (t: Tx) => {
+    setBusy(b => ({ ...b, [t.id]: true }));
+    const { error } = await supabase.from('bank_transactions').update({ state: 'ignored', reviewed_at: new Date().toISOString() }).eq('id', t.id);
+    setBusy(b => ({ ...b, [t.id]: false }));
+    if (error) return toast.error(`Erro: ${error.message}`);
+    setItems(list => list.filter(x => x.id !== t.id));
+  };
+
+  const restore = async (t: Tx) => {
+    const { error } = await supabase.from('bank_transactions').update({ state: 'new', reason: null }).eq('id', t.id);
+    if (error) return toast.error(`Erro: ${error.message}`);
+    setHidden(list => list.filter(x => x.id !== t.id));
+    setItems(list => [t, ...list].sort((a, b) => b.date.localeCompare(a.date)));
+  };
+
+  const ready = items.filter(t => val(t, 'category_id') && !(linkById.get(t.link_id)?.kind === 'CREDIT' && !linkById.get(t.link_id)?.credit_card_id));
+  const confirmAll = async () => {
+    let n = 0;
+    for (const t of ready) if (await confirm(t, true)) n++;
+    toast.success(`${n} ${n === 1 ? 'lançamento feito' : 'lançamentos feitos'}.`);
+  };
+
+  const unmapped = links.filter(l => !l.ignored && (l.kind === 'CREDIT' ? !l.credit_card_id : !l.bank_id));
+  const withError = sources.filter(s => s.last_error);
+  const secretSoon = sources.filter(s => daysSince(s.secret_created_on) >= 165);
+  const outTotal = items.filter(t => t.direction === 'out').reduce((s, t) => s + Number(t.amount) * (t.installments_total && t.installments_total > 1 ? (t.installments_total - (t.installment_number || 1) + 1) : 1), 0);
+  const lastSync = sources.map(s => s.last_sync_at).filter(Boolean).sort().pop();
+
+  // Agrupa por dia
+  const byDay = useMemo(() => {
+    const m = new Map<string, Tx[]>();
+    for (const t of items) m.set(t.date, [...(m.get(t.date) ?? []), t]);
+    return Array.from(m.entries());
+  }, [items]);
+
+  return (
+    <SidebarLayout>
+      <div className="flex flex-col gap-4 max-w-[1100px]">
+        {/* Cabeçalho */}
+        <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-4">
+          <div className="flex flex-col gap-2 min-w-0">
+            <span className="self-start inline-flex items-center gap-2 font-mono text-xs uppercase text-text-secondary border border-white/[0.16] rounded-full px-3 py-1">
+              <span className="w-[7px] h-[7px] bg-accent rounded-[2px]" />
+              Revisar
+            </span>
+            <h1 className="font-display font-semibold text-[30px] sm:text-[40px] leading-[1.04]">
+              {loading ? (
+                <span className="skeleton inline-block align-middle w-[min(320px,70vw)] h-[0.85em] rounded-[12px]" aria-label="Carregando" />
+              ) : sources.length === 0 ? 'Conecte seu banco.' : items.length === 0 ? (
+                <>Tudo em dia <span className="text-accent">✓</span></>
+              ) : (
+                <><span className="text-accent font-extrabold">{items.length}</span> {items.length === 1 ? 'lançamento' : 'lançamentos'} para conferir.</>
+              )}
+            </h1>
+            <p className="text-text-secondary text-sm">
+              Vêm do banco pelo Open Finance. Nada entra no app sem você confirmar.
+              {lastSync && <> Última busca: {new Date(lastSync).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}.</>}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button onClick={() => setConnOpen(true)} className="btn-secondary !py-0 h-11 inline-flex items-center gap-1.5 text-sm">
+              <Link2 className="w-4 h-4" /> Conexões
+            </button>
+            {sources.length > 0 && (
+              <button onClick={() => sync()} disabled={syncing} className="btn-primary !py-0 h-11 inline-flex items-center gap-1.5 text-sm disabled:opacity-60">
+                <RefreshCcw className={cn('w-4 h-4', syncing && 'animate-spin')} /> {syncing ? 'Buscando…' : 'Buscar agora'}
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Avisos */}
+        {[...withError.map(s => ({ key: `e-${s.id}`, text: `${s.label}: ${s.last_error}` })),
+          ...secretSoon.map(s => ({ key: `s-${s.id}`, text: `${s.label}: o Client Secret da Pluggy vence em ${Math.max(0, 180 - daysSince(s.secret_created_on))} dias. Gere outro no painel da Pluggy e cole em Conexões.` })),
+          ...(unmapped.length ? [{ key: 'map', text: `${unmapped.length === 1 ? 'Uma conta do banco ainda não está ligada' : `${unmapped.length} contas do banco ainda não estão ligadas`} a um banco ou cartão do app.` }] : []),
+        ].map(a => (
+          <button key={a.key} onClick={() => setConnOpen(true)} className="text-left bg-danger/10 border border-danger/20 p-3.5 rounded-[18px] flex items-center gap-3 text-danger text-sm cursor-pointer">
+            <AlertCircle className="w-5 h-5 shrink-0" /> <span className="flex-1">{a.text}</span> <span className="underline shrink-0">Resolver</span>
+          </button>
+        ))}
+
+        {/* Estado vazio: sem conexão */}
+        {!loading && sources.length === 0 && (
+          <div className="card !p-6 flex flex-col gap-3 items-start">
+            <Inbox className="w-8 h-8 text-accent" />
+            <p className="font-semibold text-lg">Ligue o Meu Pluggy para as movimentações chegarem sozinhas.</p>
+            <p className="text-sm text-text-secondary">Depois de conectar, todo dia de manhã o app busca o que entrou e saiu nas suas contas e cartões, e você só confere aqui.</p>
+            <button onClick={() => setConnOpen(true)} className="btn-primary !py-0 h-11 inline-flex items-center gap-1.5 text-sm"><Plus className="w-4 h-4" /> Adicionar conexão</button>
+          </div>
+        )}
+
+        {/* Barra de ação */}
+        {items.length > 0 && (
+          <div className="card !p-3 flex flex-wrap items-center justify-between gap-3">
+            <span className="text-sm text-text-secondary px-2">
+              Saídas somando <b className="text-foreground">{brl(outTotal)}</b>{' '}
+              {ready.length < items.length && <>· {items.length - ready.length} sem categoria</>}
+            </span>
+            <button onClick={confirmAll} disabled={!ready.length} className="btn-primary !py-0 h-10 inline-flex items-center gap-1.5 text-sm disabled:opacity-50">
+              <Check className="w-4 h-4" /> Lançar {ready.length === items.length ? 'todos' : `os ${ready.length} com categoria`}
+            </button>
+          </div>
+        )}
+
+        {/* Lista */}
+        {byDay.map(([day, list]) => (
+          <section key={day} className="flex flex-col gap-2">
+            <h3 className="tag-mono px-1">{ddmm(day)}</h3>
+            {list.map(t => {
+              const link = linkById.get(t.link_id);
+              const out = t.direction === 'out';
+              const cats = categories.filter(c => (out ? c.type === 'expense' : c.type === 'income'));
+              const multi = t.installments_total && t.installments_total > 1;
+              const remaining = multi ? t.installments_total! - (t.installment_number || 1) + 1 : 1;
+              return (
+                <div key={t.id} className={cn('card !p-3.5 sm:!p-4 flex flex-col gap-3', busy[t.id] && 'opacity-60 pointer-events-none')}>
+                  <div className="flex items-start gap-3">
+                    <BankLogo name={logoName(link)} size={38} className="mt-0.5" />
+                    <div className="flex-1 min-w-0">
+                      <input
+                        value={val(t, 'description') ?? ''}
+                        onChange={e => setEdit(t.id, { description: e.target.value })}
+                        className="w-full bg-transparent font-semibold text-[15px] focus:outline-none focus:bg-white/[0.04] rounded-lg -mx-1 px-1 py-0.5"
+                        aria-label="Descrição"
+                      />
+                      <p className="text-xs text-text-secondary flex flex-wrap gap-x-2 gap-y-0.5 mt-0.5">
+                        <span>{accountLabel(link)}</span>
+                        {multi && <span>· parcela {t.installment_number}/{t.installments_total} — lança {remaining === 1 ? 'a última' : `as ${remaining} restantes`}</span>}
+                        {t.counterpart && !t.description.includes(t.counterpart) && <span>· {t.counterpart}</span>}
+                        {t.pending && <span className="inline-flex items-center gap-1 text-amber-500"><Clock className="w-3 h-3" />ainda processando no banco</span>}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p className={cn('font-display font-semibold text-[17px] whitespace-nowrap', out ? 'text-danger' : 'text-accent')}>
+                        {out ? '−' : '+'} {multi ? `${remaining}× ` : ''}{brl(Number(t.amount))}
+                      </p>
+                      {multi && <p className="text-[11px] text-text-secondary">total {brl(Number(t.amount) * remaining)}</p>}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={val(t, 'category_id') ?? ''}
+                      onChange={e => setEdit(t.id, { category_id: e.target.value || null })}
+                      className={cn(fieldClass, 'flex-1 sm:flex-none sm:w-52', !val(t, 'category_id') && 'border-amber-500/60')}
+                      aria-label="Categoria"
+                    >
+                      <option value="">Categoria…</option>
+                      {cats.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                    </select>
+                    <select
+                      value={val(t, 'person_id') ?? ''}
+                      onChange={e => setEdit(t.id, { person_id: e.target.value || null })}
+                      className={cn(fieldClass, 'w-32 sm:w-36')}
+                      aria-label="Pessoa"
+                    >
+                      <option value="">Pessoa…</option>
+                      {people.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    </select>
+                    <div className="flex items-center gap-2 ml-auto">
+                      <button onClick={() => ignore(t)} className="h-9 px-3.5 rounded-full text-sm text-text-secondary hover:text-foreground hover:bg-white/[0.06] inline-flex items-center gap-1.5 cursor-pointer" title={out ? 'Não é gasto (transferência, reembolso…)' : 'Não é receita (transferência, devolução…)'}>
+                        <X className="w-4 h-4" /> Ignorar
+                      </button>
+                      <button onClick={() => confirm(t)} className="h-9 px-4 rounded-full text-sm font-semibold bg-accent text-on-accent hover:brightness-95 inline-flex items-center gap-1.5 cursor-pointer">
+                        <Check className="w-4 h-4" /> {out ? 'Lançar saída' : 'Lançar entrada'}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+        ))}
+
+        {/* Escondidos automaticamente */}
+        {hidden.length > 0 && (
+          <div className="card !p-3">
+            <button onClick={() => setShowHidden(s => !s)} className="w-full flex items-center justify-between px-2 py-1 text-sm text-text-secondary cursor-pointer">
+              <span>{hidden.length} {hidden.length === 1 ? 'movimentação escondida' : 'movimentações escondidas'} automaticamente (fatura, transferências entre vocês, já lançadas…)</span>
+              {showHidden ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
+            {showHidden && (
+              <ul className="mt-2 divide-y divide-white/[0.06]">
+                {hidden.map(t => (
+                  <li key={t.id} className="flex items-center gap-3 px-2 py-2.5 text-sm">
+                    <span className="font-mono text-xs text-text-secondary w-16 shrink-0">{ddmm(t.date)}</span>
+                    <span className="flex-1 min-w-0">
+                      <span className="block truncate">{t.description}{t.installment_number ? ` (${t.installment_number}/${t.installments_total})` : ''}</span>
+                      <span className="block text-xs text-text-secondary">{t.reason} · {accountLabel(linkById.get(t.link_id))}</span>
+                    </span>
+                    <span className={cn('whitespace-nowrap', t.direction === 'out' ? 'text-danger' : 'text-accent')}>{t.direction === 'out' ? '−' : '+'} {brl(Number(t.amount))}</span>
+                    {t.reason !== 'Já estava lançado' && t.reason !== 'Outra parcela da mesma compra' && (
+                      <button onClick={() => restore(t)} className="p-2 rounded-full hover:bg-white/[0.06] text-text-secondary hover:text-foreground cursor-pointer" title="Trazer para revisão">
+                        <Undo2 className="w-4 h-4" />
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+      </div>
+
+      <Connections
+        open={connOpen}
+        onClose={() => setConnOpen(false)}
+        sources={sources}
+        links={links}
+        people={people}
+        banks={banks}
+        cards={cards}
+        onChanged={async (resync) => { await load(); if (resync) await sync(true); }}
+      />
+    </SidebarLayout>
+  );
+}
+
+// ---------------- Conexões (Meu Pluggy) ----------------
+function Connections({ open, onClose, sources, links, people, banks, cards, onChanged }: {
+  open: boolean; onClose: () => void; sources: Source[]; links: Link[]; people: any[]; banks: any[]; cards: any[];
+  onChanged: (resync: boolean) => Promise<void>;
+}) {
+  const empty = { id: null as string | null, label: '', person_id: '', client_id: '', client_secret: '', items: '', sync_from: '' };
+  const [form, setForm] = useState<typeof empty | null>(null);
+  const [saving, setSaving] = useState(false);
+  const personName = (id: string | null) => people.find(p => p.id === id)?.name;
+
+  const edit = (s?: Source) => setForm(s
+    ? { id: s.id, label: s.label, person_id: s.person_id ?? '', client_id: '', client_secret: '', items: s.item_ids.join('\n'), sync_from: s.sync_from }
+    : { ...empty, sync_from: new Date().toISOString().slice(0, 8) + '01' });
+
+  const save = async () => {
+    if (!form) return;
+    const item_ids = form.items.split(/[\s,;]+/).map(s => s.trim()).filter(s => /^[0-9a-f-]{36}$/i.test(s));
+    if (form.items.trim() && !item_ids.length) return toast.info('Os IDs dos bancos têm o formato 67af0167-1d55-…');
+    setSaving(true);
+    const { error } = await supabase.rpc('pluggy_save_source', {
+      p_id: form.id, p_label: form.label, p_person_id: form.person_id || null, p_client_id: form.client_id,
+      p_client_secret: form.client_secret, p_item_ids: item_ids, p_sync_from: form.sync_from || null,
+    });
+    setSaving(false);
+    if (error) return toast.error(error.message);
+    toast.success('Conexão salva. Buscando no banco…');
+    setForm(null);
+    await onChanged(true);
+  };
+
+  const remove = async (s: Source) => {
+    if (!window.confirm(`Remover a conexão "${s.label}"? As movimentações já lançadas continuam no app; as que estão para revisar somem.`)) return;
+    const { error } = await supabase.rpc('pluggy_delete_source', { p_id: s.id });
+    if (error) return toast.error(error.message);
+    await onChanged(false);
+  };
+
+  const updateLink = async (l: Link, patch: Partial<Link>) => {
+    const { error } = await supabase.from('bank_links').update(patch).eq('id', l.id);
+    if (error) return toast.error(error.message);
+    await onChanged(false);
+  };
+
+  return (
+    <Modal isOpen={open} onClose={() => { setForm(null); onClose(); }} title={form ? (form.id ? 'Editar conexão' : 'Nova conexão') : 'Conexões bancárias'} maxWidth="max-w-2xl">
+      {form ? (
+        <div className="flex flex-col gap-3 text-sm">
+          <p className="text-text-secondary">
+            Cada pessoa usa o próprio Meu Pluggy (o plano grátis só aceita contas do mesmo CPF). No painel <b>dashboard.pluggy.ai</b>:
+            abra a aplicação, copie o <b>Client ID</b> e gere o <b>Client Secret</b> (a chavinha). Para cada banco: <b>Demo → Connect Account → MeuPluggy</b>,
+            depois clique no banco em <b>Itens Conectados</b> e copie o código que aparece em cima.
+          </p>
+          <div className="grid sm:grid-cols-2 gap-3">
+            <label className="flex flex-col gap-1">Nome<input className="input-field" value={form.label} onChange={e => setForm({ ...form, label: e.target.value })} placeholder="Ex.: Ale" /></label>
+            <label className="flex flex-col gap-1">De quem são as contas
+              <select className="input-field" value={form.person_id} onChange={e => setForm({ ...form, person_id: e.target.value })}>
+                <option value="">Selecione…</option>
+                {people.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </label>
+            <label className="flex flex-col gap-1">Client ID<input className="input-field font-mono" value={form.client_id} onChange={e => setForm({ ...form, client_id: e.target.value })} placeholder={form.id ? 'Deixe vazio para manter' : ''} autoComplete="off" /></label>
+            <label className="flex flex-col gap-1">Client Secret<input type="password" className="input-field font-mono" value={form.client_secret} onChange={e => setForm({ ...form, client_secret: e.target.value })} placeholder={form.id ? 'Deixe vazio para manter' : ''} autoComplete="new-password" /></label>
+          </div>
+          <label className="flex flex-col gap-1">Códigos dos bancos conectados (um por linha)
+            <textarea className="input-field font-mono min-h-[96px]" value={form.items} onChange={e => setForm({ ...form, items: e.target.value })} placeholder="67af0167-1d55-4250-82a6-61942909a651" />
+          </label>
+          <label className="flex flex-col gap-1 sm:w-1/2">Trazer movimentações a partir de
+            <input type="date" className="input-field" value={form.sync_from} onChange={e => setForm({ ...form, sync_from: e.target.value })} />
+          </label>
+          <p className="text-xs text-text-secondary">O segredo fica guardado no servidor e não aparece mais nesta tela.</p>
+          <div className="flex justify-end gap-2 pt-1">
+            <button onClick={() => setForm(null)} className="btn-secondary !py-2.5">Voltar</button>
+            <button onClick={save} disabled={saving} className="btn-primary !py-2.5 disabled:opacity-60">{saving ? 'Salvando…' : 'Salvar e buscar'}</button>
+          </div>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-5 text-sm">
+          {sources.map(s => {
+            const mine = links.filter(l => l.source_id === s.id);
+            const left = 180 - daysSince(s.secret_created_on);
+            return (
+              <div key={s.id} className="flex flex-col gap-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="font-semibold text-base">{s.label}{personName(s.person_id) && personName(s.person_id) !== s.label ? ` · ${personName(s.person_id)}` : ''}</p>
+                    <p className="text-xs text-text-secondary">
+                      {s.item_ids.length} {s.item_ids.length === 1 ? 'banco conectado' : 'bancos conectados'} · desde {ddmm(s.sync_from)} · segredo vence em {left} dias
+                    </p>
+                    {s.last_error && <p className="text-xs text-danger mt-1">{s.last_error}</p>}
+                  </div>
+                  <div className="flex gap-1 shrink-0">
+                    <button onClick={() => edit(s)} className="h-8 px-3 rounded-full border border-white/[0.12] hover:bg-white/[0.06] cursor-pointer">Editar</button>
+                    <button onClick={() => remove(s)} className="h-8 w-8 rounded-full hover:bg-danger/10 text-text-secondary hover:text-danger flex items-center justify-center cursor-pointer" aria-label="Remover conexão"><Trash2 className="w-4 h-4" /></button>
+                  </div>
+                </div>
+                {mine.length > 0 && (
+                  <ul className="flex flex-col gap-2">
+                    {mine.map(l => {
+                      const missing = !l.ignored && (l.kind === 'CREDIT' ? !l.credit_card_id : !l.bank_id);
+                      return (
+                        <li key={l.id} className={cn('rounded-2xl border p-3 flex flex-wrap items-center gap-2', missing ? 'border-danger/40' : 'border-white/[0.08]', l.ignored && 'opacity-50')}>
+                          <span className="flex-1 min-w-[150px]">
+                            <span className="block font-medium">{l.kind === 'CREDIT' ? 'Cartão' : 'Conta'} {l.name}{l.number ? ` · ${l.number}` : ''}</span>
+                            {l.owner && <span className="block text-xs text-text-secondary">{l.owner}</span>}
+                          </span>
+                          {l.kind === 'CREDIT' ? (
+                            <select className={fieldClass} value={l.credit_card_id ?? ''} onChange={e => {
+                              const c = cards.find(x => x.id === e.target.value);
+                              updateLink(l, { credit_card_id: e.target.value || null, bank_id: c?.bank_id ?? l.bank_id });
+                            }}>
+                              <option value="">É qual cartão do app?</option>
+                              {cards.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+                            </select>
+                          ) : (
+                            <select className={fieldClass} value={l.bank_id ?? ''} onChange={e => updateLink(l, { bank_id: e.target.value || null })}>
+                              <option value="">É qual banco do app?</option>
+                              {banks.map(b => <option key={b.id} value={b.id}>{b.name}{personName(b.person_id) ? ` · ${personName(b.person_id)}` : ''}</option>)}
+                            </select>
+                          )}
+                          <select className={cn(fieldClass, 'w-28')} value={l.person_id ?? ''} onChange={e => updateLink(l, { person_id: e.target.value || null })} aria-label="Pessoa">
+                            <option value="">Pessoa…</option>
+                            {people.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                          </select>
+                          <label className="inline-flex items-center gap-1.5 text-xs text-text-secondary cursor-pointer">
+                            <input type="checkbox" checked={l.ignored} onChange={e => updateLink(l, { ignored: e.target.checked })} /> Não trazer
+                          </label>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            );
+          })}
+          <button onClick={() => edit()} className="btn-secondary !py-2.5 inline-flex items-center justify-center gap-1.5"><Plus className="w-4 h-4" /> Adicionar conexão (outra pessoa)</button>
+          <p className="text-xs text-text-secondary">
+            Conectou um banco novo no Meu Pluggy? Faça <b>Demo → Connect Account → MeuPluggy</b> no painel da Pluggy, copie o código do item
+            e cole em <b>Editar</b> da sua conexão. A autorização vale 1 ano; o Client Secret, 180 dias.
+          </p>
+        </div>
+      )}
+    </Modal>
+  );
+}

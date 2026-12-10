@@ -13,8 +13,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Moon,
-  Sun
+  Sun,
+  Inbox
 } from 'lucide-react';
+import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/hooks/use-auth';
 import { cn } from '@/lib/utils';
 import { useTheme } from '@/components/theme-provider';
@@ -27,6 +29,7 @@ const menuItems = [
   { name: 'Visão geral', short: 'Início', icon: LayoutDashboard, path: '/dashboard' },
   { name: 'Entradas', short: 'Entradas', icon: TrendingUp, path: '/entradas' },
   { name: 'Saídas', short: 'Saídas', icon: TrendingDown, path: '/saidas' },
+  { name: 'Revisar', short: 'Revisar', icon: Inbox, path: '/revisar', inbox: true },
   { name: 'Investimentos', short: 'Investir', icon: LineChart, path: '/investimentos', invest: true },
   { name: 'Cadastros', short: 'Cadastros', icon: PlusCircle, path: '/cadastros' },
 ];
@@ -96,6 +99,14 @@ export default function SidebarLayout({ children }: SidebarLayoutProps) {
     if (localStorage.getItem('sidebar-collapsed') === 'true') setIsCollapsed(true);
   }, []);
 
+  // Quantos lançamentos do banco esperam revisão (bolinha no menu)
+  const [toReview, setToReview] = useState(0);
+  useEffect(() => {
+    if (!user) return;
+    supabase.from('bank_transactions').select('id', { count: 'exact', head: true }).eq('state', 'new')
+      .then(({ count }: { count: number | null }) => setToReview(count ?? 0));
+  }, [user, pathname]);
+
   const toggleCollapse = () => {
     setIsCollapsed(prev => {
       const next = !prev;
@@ -144,8 +155,14 @@ export default function SidebarLayout({ children }: SidebarLayoutProps) {
                     : 'text-text-secondary font-medium hover:text-foreground hover:bg-white/[0.05]'
                 )}
               >
-                <item.icon className={cn('w-4 h-4 shrink-0', !isActive && item.invest && 'text-invest')} />
-                {!collapsed && <span>{item.name}</span>}
+                <span className="relative shrink-0">
+                  <item.icon className={cn('w-4 h-4 shrink-0', !isActive && item.invest && 'text-invest')} />
+                  {item.inbox && toReview > 0 && collapsed && <span className="absolute -top-1 -right-1.5 w-2 h-2 rounded-full bg-danger" />}
+                </span>
+                {!collapsed && <span className="flex-1">{item.name}</span>}
+                {!collapsed && item.inbox && toReview > 0 && (
+                  <span className={cn('min-w-5 h-5 px-1.5 rounded-full text-[11px] font-bold flex items-center justify-center', isActive ? 'bg-on-accent text-accent' : 'bg-danger text-white')}>{toReview}</span>
+                )}
               </Link>
             );
           })}
@@ -206,13 +223,18 @@ export default function SidebarLayout({ children }: SidebarLayoutProps) {
               <Link
                 key={item.path}
                 href={item.path}
-                className="flex flex-col items-center gap-1 text-[10px] font-semibold select-none min-w-[56px]"
+                className="flex flex-col items-center gap-1 text-[10px] font-semibold select-none min-w-[50px]"
               >
                 <span className={cn(
                   'w-11 h-8 rounded-full flex items-center justify-center transition-colors',
                   isActive ? 'bg-accent text-on-accent' : item.invest ? 'text-invest' : 'text-text-secondary'
                 )}>
-                  <item.icon className="w-[18px] h-[18px]" />
+                  <span className="relative">
+                    <item.icon className="w-[18px] h-[18px]" />
+                    {item.inbox && toReview > 0 && (
+                      <span className="absolute -top-2 -right-3 min-w-4 h-4 px-1 rounded-full bg-danger text-white text-[9px] font-bold flex items-center justify-center">{toReview > 99 ? '99+' : toReview}</span>
+                    )}
+                  </span>
                 </span>
                 <span className={isActive ? 'text-foreground' : 'text-text-secondary'}>{item.short}</span>
               </Link>
