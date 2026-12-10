@@ -524,6 +524,9 @@ export default function InvestimentosPage() {
           </div>
         </section>
 
+        {/* Metas de economia */}
+        <SavingsGoals refreshKey={data.length} />
+
         {/* Evolução + alocação */}
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
           <div className="card !p-5 xl:col-span-8 flex flex-col gap-4 min-w-0">
@@ -606,9 +609,6 @@ export default function InvestimentosPage() {
             )}
           </div>
         </div>
-
-        {/* Metas de economia */}
-        <SavingsGoals refreshKey={data.length} />
 
         {/* Filtros */}
         <div className="card !p-3 flex flex-wrap gap-2.5 items-center">

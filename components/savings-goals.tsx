@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { differenceInCalendarMonths, format, parseISO } from 'date-fns';
+import { addMonths, differenceInCalendarMonths, format, parseISO } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { Edit2, Flag, Plus, Trash2 } from 'lucide-react';
 import { supabase, getHouseholdUser } from '@/lib/supabase';
@@ -24,9 +24,138 @@ const brl = (n: number, decimals = 2) =>
 
 const parseMoney = (v: string) => {
   const clean = v.replace(/[^\d,.-]/g, '');
-  const n = clean.includes(',') ? Number(clean.replace(/\./g, '').replace(',', '.')) : Number(clean);
+  // "150.000" é cento e cinquenta mil (ponto de milhar), não 150
+  const thousands = /^-?\d{1,3}(\.\d{3})+$/.test(clean);
+  const n = clean.includes(',') || thousands ? Number(clean.replace(/\./g, '').replace(',', '.')) : Number(clean);
   return Number.isFinite(n) ? n : NaN;
 };
+
+// ---------- previsão (juros compostos) ----------
+type InvRow = { asset_name: string; amount: number; type: string; date: string };
+type Pace = { monthly: number; rate: number; from: string | null; to: string | null };
+
+const ym = (d: Date) => format(d, 'yyyy-MM');
+const monthLabel = (d: Date) => format(d, "MMM 'de' yyyy", { locale: ptBR }).replace('.', '');
+const shortMonth = (key: string) => format(parseISO(`${key}-01`), 'MMM', { locale: ptBR }).replace('.', '');
+
+// Ritmo de quem alimenta a meta: aporte líquido médio por mês e rendimento mensal,
+// nos últimos 6 meses fechados. O 1º mês do histórico fica de fora (é a carga inicial do saldo).
+function paceOf(rows: InvRow[], today = new Date()): Pace {
+  if (!rows.length) return { monthly: 0, rate: 0, from: null, to: null };
+  const byMonth = new Map<string, { net: number; rend: number }>();
+  for (const r of rows) {
+    const k = String(r.date).slice(0, 7);
+    const m = byMonth.get(k) ?? { net: 0, rend: 0 };
+    if (r.type === 'resgate') m.net -= Number(r.amount);
+    else if (r.type === 'rendimento') m.rend += Number(r.amount);
+    else m.net += Number(r.amount);
+    byMonth.set(k, m);
+  }
+  const keys = Array.from(byMonth.keys()).sort();
+  const current = ym(today);
+  const closed: string[] = [];
+  for (let d = addMonths(parseISO(`${keys[0]}-01`), 1); ym(d) < current; d = addMonths(d, 1)) closed.push(ym(d));
+  const recent = closed.slice(-6);
+  if (!recent.length) return { monthly: 0, rate: 0, from: null, to: null };
+  // saldo no começo de cada mês, para medir quanto rendeu em %
+  let balance = 0, net = 0, rend = 0, base = 0;
+  for (const k of keys.filter(k => k < recent[0])) { const m = byMonth.get(k)!; balance += m.net + m.rend; }
+  for (const k of recent) {
+    const m = byMonth.get(k) ?? { net: 0, rend: 0 };
+    if (balance > 0) { rend += m.rend; base += balance; }
+    net += m.net;
+    balance += m.net + m.rend;
+  }
+  return { monthly: net / recent.length, rate: base > 0 ? Math.max(0, rend / base) : 0, from: recent[0], to: recent[recent.length - 1] };
+}
+
+// Saldo depois de k meses: o que já tem rende e cada aporte do mês também passa a render
+const projectAt = (b: number, a: number, r: number, k: number) =>
+  r > 0 ? b * Math.pow(1 + r, k) + a * ((Math.pow(1 + r, k) - 1) / r) : b + a * k;
+
+// Quantos meses até chegar ao alvo (null = nesse ritmo não chega)
+function monthsToReach(b: number, t: number, a: number, r: number): number | null {
+  if (b >= t) return 0;
+  if (r > 0) {
+    const num = t * r + a, den = b * r + a;
+    if (den <= 0 || num / den <= 1) return null;
+    return Math.log(num / den) / Math.log(1 + r);
+  }
+  return a > 0 ? (t - b) / a : null;
+}
+
+// Aporte por mês necessário para chegar ao alvo em m meses, já contando os juros
+function neededMonthly(b: number, t: number, r: number, m: number) {
+  if (m <= 0) return t - b;
+  if (r > 0) { const g = Math.pow(1 + r, m); return ((t - b * g) * r) / (g - 1); }
+  return (t - b) / m;
+}
+
+const spanLabel = (n: number) => {
+  const m = Math.max(1, Math.ceil(n));
+  const y = Math.floor(m / 12), rest = m % 12;
+  const ys = y ? `${y} ${y === 1 ? 'ano' : 'anos'}` : '';
+  const ms = rest ? `${rest} ${rest === 1 ? 'mês' : 'meses'}` : '';
+  return [ys, ms].filter(Boolean).join(' e ');
+};
+const pctLabel = (r: number) => `${(r * 100).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}%`;
+
+// Gráfico da projeção: saldo mês a mês até a meta (linha), alvo (tracejado) e prazo (marca vertical)
+function ProjectionChart({ b, a, r, target, months, deadline }: { b: number; a: number; r: number; target: number; months: number; deadline: number | null }) {
+  const [hover, setHover] = useState<number | null>(null);
+  const W = 320, H = 96, PAD_T = 8, PAD_B = 18;
+  const points = Array.from({ length: months + 1 }, (_, k) => projectAt(b, a, r, k));
+  const max = Math.max(target, ...points) * 1.04;
+  const min = Math.min(0, ...points);
+  const x = (k: number) => (months ? (k / months) * W : 0);
+  const y = (v: number) => PAD_T + (1 - (v - min) / (max - min || 1)) * (H - PAD_T - PAD_B);
+  const line = points.map((v, k) => `${k ? 'L' : 'M'}${x(k).toFixed(1)},${y(v).toFixed(1)}`).join('');
+  const area = `${line}L${W},${H - PAD_B}L0,${H - PAD_B}Z`;
+  const today = new Date();
+  const at = (k: number) => monthLabel(addMonths(today, k));
+  const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    setHover(Math.max(0, Math.min(months, Math.round(((e.clientX - box.left) / box.width) * months))));
+  };
+  return (
+    <div className="relative">
+      <svg
+        viewBox={`0 0 ${W} ${H}`}
+        className="w-full h-24 overflow-visible touch-none"
+        preserveAspectRatio="none"
+        onPointerMove={onMove}
+        onPointerDown={onMove}
+        onPointerLeave={() => setHover(null)}
+        role="img"
+        aria-label={`Projeção do saldo: ${brl(points[months], 0)} em ${at(months)}`}
+      >
+        <path d={area} fill="var(--color-invest)" opacity={0.12} />
+        <line x1={0} x2={W} y1={y(target)} y2={y(target)} stroke="var(--color-text-secondary)" strokeWidth={1} strokeDasharray="4 4" vectorEffect="non-scaling-stroke" />
+        {deadline !== null && deadline > 0 && deadline <= months && (
+          <line x1={x(deadline)} x2={x(deadline)} y1={PAD_T} y2={H - PAD_B} stroke="var(--color-muted)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+        )}
+        <path d={line} fill="none" stroke="var(--color-invest)" strokeWidth={2} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+        {hover !== null && (
+          <line x1={x(hover)} x2={x(hover)} y1={PAD_T} y2={H - PAD_B} stroke="var(--color-text-secondary)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+        )}
+      </svg>
+      {hover !== null && (
+        <div
+          className="absolute top-0 -translate-x-1/2 -translate-y-full pointer-events-none rounded-lg bg-background/95 border border-white/[0.12] px-2.5 py-1.5 text-[11px] whitespace-nowrap shadow-lg"
+          style={{ left: `${Math.min(88, Math.max(12, (hover / (months || 1)) * 100))}%` }}
+        >
+          <div className="text-text-secondary">{at(hover)}</div>
+          <div className="font-semibold text-foreground">{brl(points[hover], 0)}</div>
+        </div>
+      )}
+      <div className="flex justify-between text-[11px] text-muted mt-0.5">
+        <span>hoje</span>
+        <span>meta {brl(target, 0)} (tracejado)</span>
+        <span>{at(months)}</span>
+      </div>
+    </div>
+  );
+}
 
 const fieldClass =
   'w-full h-11 bg-white/[0.04] border border-white/[0.10] rounded-xl px-4 text-sm text-foreground focus:outline-none focus:border-accent/60 focus:ring-2 focus:ring-accent/20 transition-all';
@@ -34,6 +163,7 @@ const fieldClass =
 export default function SavingsGoals({ refreshKey = 0 }: { refreshKey?: number }) {
   const [goals, setGoals] = useState<Goal[]>([]);
   const [balances, setBalances] = useState<Record<string, number>>({});
+  const [invRows, setInvRows] = useState<InvRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [missingTable, setMissingTable] = useState(false);
 
@@ -52,7 +182,7 @@ export default function SavingsGoals({ refreshKey = 0 }: { refreshKey?: number }
       if (!user) return;
       const [g, inv] = await Promise.all([
         supabase.from('savings_goals').select('id, name, target_amount, target_date, asset_names').eq('user_id', user.id).order('created_at'),
-        supabase.from('investments').select('asset_name, amount, type').eq('user_id', user.id),
+        supabase.from('investments').select('asset_name, amount, type, date').eq('user_id', user.id),
       ]);
       if (g.error) {
         // Tabela ainda não criada no Supabase
@@ -72,6 +202,7 @@ export default function SavingsGoals({ refreshKey = 0 }: { refreshKey?: number }
         map[i.asset_name] = (map[i.asset_name] || 0) + v;
       });
       setBalances(map);
+      setInvRows((inv.data || []) as InvRow[]);
     } catch (e: any) {
       toast.error(`Erro ao carregar metas: ${e.message}`);
     } finally {
@@ -196,15 +327,23 @@ export default function SavingsGoals({ refreshKey = 0 }: { refreshKey?: number }
             const pct = g.target_amount > 0 ? Math.max(0, Math.min(100, (current / g.target_amount) * 100)) : 0;
             const missing = Math.max(0, g.target_amount - current);
             const done = missing <= 0.005;
-            let monthly: number | null = null;
             let dateLabel = '';
+            let deadlineMonths: number | null = null;
             if (g.target_date) {
               const d = parseISO(g.target_date);
-              dateLabel = format(d, "MMM 'de' yyyy", { locale: ptBR }).replace('.', '');
-              const months = differenceInCalendarMonths(d, new Date());
-              if (!done && months > 0) monthly = missing / months;
+              dateLabel = monthLabel(d);
+              deadlineMonths = differenceInCalendarMonths(d, new Date());
             }
             const late = !!g.target_date && !done && g.target_date < format(new Date(), 'yyyy-MM-dd');
+            // Previsão com o ritmo atual (aporte médio + rendimento, juros compostos)
+            const pace = paceOf(g.asset_names.length ? invRows.filter(r => g.asset_names.includes(r.asset_name)) : invRows);
+            const eta = done ? 0 : monthsToReach(current, g.target_amount, pace.monthly, pace.rate);
+            const reachable = eta !== null && eta <= 600;
+            const etaDate = reachable ? addMonths(new Date(), Math.ceil(eta!)) : null;
+            const need = deadlineMonths !== null && deadlineMonths > 0 && !done ? neededMonthly(current, g.target_amount, pace.rate, deadlineMonths) : null;
+            const onTrack = reachable && deadlineMonths !== null && Math.ceil(eta!) <= deadlineMonths;
+            const lateBy = reachable && deadlineMonths !== null && deadlineMonths > 0 ? Math.ceil(eta!) - deadlineMonths : 0;
+            const horizon = Math.min(120, Math.max(6, reachable ? Math.ceil(eta!) : 0, deadlineMonths ?? 0, reachable ? 0 : 60));
             return (
               <div key={g.id} className="card !p-5 flex flex-col gap-3 group">
                 <div className="flex items-start justify-between gap-2">
@@ -246,11 +385,46 @@ export default function SavingsGoals({ refreshKey = 0 }: { refreshKey?: number }
                   {dateLabel && !done && (
                     late
                       ? <span className="text-danger"> · prazo era {dateLabel}</span>
-                      : monthly !== null
-                        ? <> · {brl(monthly, 0)}/mês até {dateLabel}</>
-                        : <> · até {dateLabel}</>
+                      : <> · prazo {dateLabel}</>
                   )}
                 </p>
+
+                {!done && (
+                  <div className="flex flex-col gap-3 pt-3 border-t border-white/[0.07]">
+                    <div className="flex flex-col gap-1">
+                      <span className="tag-mono">Previsão</span>
+                      {reachable ? (
+                        <p className="text-sm">
+                          Chega em <span className="font-semibold">{monthLabel(etaDate!)}</span>
+                          <span className="text-text-secondary"> · daqui a {spanLabel(eta!)}</span>
+                        </p>
+                      ) : (
+                        <p className="text-sm text-danger">Nesse ritmo não chega: falta aporte todo mês.</p>
+                      )}
+                      {need !== null && !late && (
+                        onTrack ? (
+                          <p className="text-xs text-[#00a888] font-semibold">
+                            No ritmo para {dateLabel}
+                            <span className="font-normal text-text-secondary"> · bastariam {brl(Math.max(0, need), 0)}/mês</span>
+                          </p>
+                        ) : need <= 0 ? (
+                          <p className="text-xs text-text-secondary">Só o rendimento já chega lá até {dateLabel}.</p>
+                        ) : (
+                          <p className="text-xs text-text-secondary">
+                            {lateBy > 0 && <span className="text-danger font-semibold">Atrasa {spanLabel(lateBy)} · </span>}
+                            Para chegar até {dateLabel}: <span className="font-semibold text-foreground">{brl(need, 0)}/mês</span>
+                          </p>
+                        )
+                      )}
+                    </div>
+                    <ProjectionChart b={current} a={pace.monthly} r={pace.rate} target={g.target_amount} months={horizon} deadline={deadlineMonths} />
+                    <p className="text-[11px] text-muted leading-relaxed">
+                      {pace.from
+                        ? <>Conta feita com {brl(pace.monthly, 0)}/mês de aporte (média de {shortMonth(pace.from)}{pace.to !== pace.from ? ` a ${shortMonth(pace.to!)}` : ''}) e rendimento de {pctLabel(pace.rate)} ao mês, com juros compostos.</>
+                        : <>Ainda não há meses fechados de histórico: a conta usa só o saldo de hoje, sem aportes nem rendimento.</>}
+                    </p>
+                  </div>
+                )}
               </div>
             );
           })}

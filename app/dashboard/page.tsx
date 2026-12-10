@@ -1158,7 +1158,9 @@ export default function DashboardPage() {
   };
   const parseMoney = (v: string) => {
     const clean = v.replace(/[^\d,.-]/g, '');
-    const n = clean.includes(',') ? Number(clean.replace(/\./g, '').replace(',', '.')) : Number(clean);
+    // "1.500" é mil e quinhentos (ponto de milhar), não 1,5
+    const thousands = /^-?\d{1,3}(\.\d{3})+$/.test(clean);
+    const n = clean.includes(',') || thousands ? Number(clean.replace(/\./g, '').replace(',', '.')) : Number(clean);
     return Number.isFinite(n) ? n : NaN;
   };
   const payAmountNumber = parseMoney(payAmountValue);
