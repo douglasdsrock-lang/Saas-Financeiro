@@ -124,6 +124,9 @@ async function syncUser(userId: string, sources: any[]) {
     admin.from('investments').select('id, asset_name, type, amount, date, category_id, bank_id, person_id, pluggy_ref, created_at').eq('user_id', userId),
     admin.from('investment_links').select('*').eq('user_id', userId),
   ]);
+  // Quem você já marcou como "transferência entre vocês" (ex.: Pix para a esposa) também conta como dono
+  const { data: mates } = await admin.from('bank_transactions').select('counterpart').eq('user_id', userId)
+    .eq('reason', 'Transferência entre contas de vocês').not('counterpart', 'is', null);
   const expenses = exp.data ?? [], incomes = inc.data ?? [];
   const appInv: Row[] = inv.data ?? [];
   const invLinks: Row[] = invl.data ?? [];
@@ -134,7 +137,7 @@ async function syncUser(userId: string, sources: any[]) {
   const knownGroups = new Set((linked.data ?? []).map(r => r.group_key).filter(Boolean));
   const allLinks: Row[] = links.data ?? [];
   const usedCards = new Set<string>(allLinks.map(l => l.credit_card_id).filter(Boolean));
-  const owners = new Set<string>(allLinks.map(l => letters(l.owner || '')).filter(s => s.length > 5));
+  const owners = new Set<string>([...allLinks.map(l => letters(l.owner || '')), ...(mates ?? []).map(m => letters(m.counterpart || ''))].filter(s => s.length > 5));
   const freela = (cats.data ?? []).find(c => c.type === 'income' && /freela/i.test(c.name))?.id ?? null;
 
   // Contas e receitas fixas: quais já foram pagas/recebidas em cada mês
@@ -278,6 +281,8 @@ async function syncUser(userId: string, sources: any[]) {
             const pd = t.paymentData ?? {};
             let counterpartRaw = direction === 'out' ? pd.receiver?.name : pd.payer?.name;
             if (!counterpartRaw && String(t.description || '').includes('|')) counterpartRaw = String(t.description).split('|').slice(1).join(' ');
+            // Inter: "Pix enviado - NOME" / "Pix recebido - NOME"
+            if (!counterpartRaw) { const m = String(t.description || '').match(/^pix (?:enviado|recebido)\s*-\s*(.+)$/i); if (m) counterpartRaw = m[1]; }
             const counterpart = counterpartRaw ? noDoc(counterpartRaw) : null;
             const cc = t.creditCardMetadata ?? {};
             const total = Number(cc.totalInstallments) || null;
@@ -303,7 +308,8 @@ async function syncUser(userId: string, sources: any[]) {
             const cp = letters(r.counterpart || '');
             if (link.kind === 'CREDIT' && r.direction === 'in') { r.state = 'auto'; r.reason = /pagamento|pgto/.test(text) ? 'Pagamento da fatura' : 'Crédito ou estorno no cartão'; continue; }
             if (r.direction === 'out' && /pagamento.{0,12}fatura|fatura.{0,20}cart|pagto fatura|pag fatura/.test(text)) { r.state = 'auto'; r.reason = 'Pagamento de fatura do cartão'; continue; }
-            if (cp.length > 5 && [...owners].some(o => o === cp || o.includes(cp) || cp.includes(o))) { r.state = 'auto'; r.reason = 'Transferência entre contas de vocês'; continue; }
+            // Em boleto/convênio o banco às vezes põe você mesmo como recebedor: não é transferência
+            if (cp.length > 5 && !/convenio|boleto/.test(text) && [...owners].some(o => o === cp || o.includes(cp) || cp.includes(o))) { r.state = 'auto'; r.reason = 'Transferência entre contas de vocês'; continue; }
             if (/mesma titularidade|entre contas|transferencia interna/.test(text)) { r.state = 'auto'; r.reason = 'Transferência entre contas de vocês'; continue; }
             if (/aplicacao|resgate|\brdb\b|\bcdb\b|caixinha|porquinho|guardad|poupanca|invest/.test(text)) { r.state = 'auto'; r.reason = 'Aplicação ou resgate de investimento'; continue; }
           }
