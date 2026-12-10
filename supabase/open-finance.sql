@@ -116,3 +116,9 @@ create policy "dono_gerencia_os_proprios_dados" on public.investment_links
   for all to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
 alter table public.investments add column if not exists pluggy_ref text;
 create unique index if not exists investments_pluggy_ref_uq on public.investments(user_id, pluggy_ref) where pluggy_ref is not null;
+
+-- Lançamento automático (o que você já confirmou antes entra sozinho e pode ser desfeito na tela Revisar)
+alter table public.bank_transactions
+  add column if not exists auto_launched boolean not null default false,
+  add column if not exists created_ids uuid[];
+create index if not exists bank_transactions_auto_idx on public.bank_transactions (user_id, created_at desc) where auto_launched;

@@ -1,7 +1,7 @@
 // Função do Supabase que traz as movimentações do Open Finance (Meu Pluggy) para a caixa de revisão do app.
 // - Chamada todo dia pelo pg_cron (cabeçalho x-cron-secret): lê todos os usuários e manda um push com quantos lançamentos chegaram.
 // - Chamada pelo app com o login (botão "Buscar agora"): lê só esse usuário, sem push.
-// Nada vira saída/entrada sozinho: cada movimentação entra em bank_transactions como 'new' (para revisar)
+// O que você já confirmou antes (mesma descrição) é lançado sozinho e pode ser desfeito na tela; o resto entra em bank_transactions como 'new' (para revisar)
 // ou 'auto' (escondida, com o motivo: pagamento de fatura, transferência entre contas de vocês, já lançado...).
 // As chaves da Pluggy ficam em private.pluggy_accounts e só esta função (service_role) consegue lê-las.
 import { createClient } from 'npm:@supabase/supabase-js@2';
@@ -68,6 +68,9 @@ export function keyOf(desc: string) {
   const words = plain(desc).replace(/\(\d+\/\d+\)/g, ' ').replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(w => w.length > 1 && !STOP.has(w));
   return { two: words.slice(0, 2).join(' '), one: words[0] ?? '' };
 }
+// Quem é a movimentação: o nome da outra parte quando o banco informa; senão, o texto do banco
+const whoKey = (r: { counterpart?: string | null; raw_description?: string | null; description?: string | null }) =>
+  keyOf(r.counterpart || r.raw_description || r.description || '').two;
 // O nome de uma conta/receita fixa aparece no texto do banco? ("Anelise pedras" ~ "Pix Anelize Pedras Ltda")
 const nameMatch = (name: string, text: string) => {
   const t = letters(text);
@@ -117,7 +120,7 @@ async function syncUser(userId: string, sources: any[]) {
     admin.from('credit_cards').select('id, name, bank, bank_id, holder_id').eq('user_id', userId),
     admin.from('banks').select('id, name, person_id').eq('user_id', userId),
     admin.from('categories').select('id, name, type').eq('user_id', userId),
-    admin.from('bank_transactions').select('raw_description, description, direction, category_id, person_id, recurring_bill_id, recurring_income_id').eq('user_id', userId).eq('state', 'done').not('category_id', 'is', null),
+    admin.from('bank_transactions').select('raw_description, description, counterpart, direction, category_id, person_id, recurring_bill_id, recurring_income_id').eq('user_id', userId).eq('state', 'done').not('category_id', 'is', null),
     admin.from('bank_transactions').select('expense_id, income_id, group_key, date, state, recurring_bill_id, recurring_income_id').eq('user_id', userId),
     admin.from('recurring_bills').select('id, name, amount, due_day, payment_method, category_id, responsible_id').eq('user_id', userId).eq('active', true),
     admin.from('recurring_incomes').select('id, name, amount, due_day, category_id, person_id').eq('user_id', userId).eq('active', true),
@@ -155,12 +158,12 @@ async function syncUser(userId: string, sources: any[]) {
   const learnedRec = new Map<string, string>();
   for (const d of done.data ?? []) {
     const id = d.recurring_bill_id || d.recurring_income_id;
-    if (id) { const k = keyOf(d.raw_description || d.description).two; if (k) learnedRec.set(`${d.direction}:${k}`, id); }
+    if (id) { const k = whoKey(d); if (k) learnedRec.set(`${d.direction}:${k}`, id); }
   }
   const pickRecurring = (r: Row) => {
     const month = r.date.slice(0, 7);
     const text = `${r.raw_description} ${r.description} ${r.counterpart ?? ''}`;
-    const learned = learnedRec.get(`${r.direction}:${keyOf(r.raw_description || r.description).two}`);
+    const learned = learnedRec.get(`${r.direction}:${whoKey(r)}`);
     if (r.direction === 'out') {
       const open = bills.filter(b => !settled.has(`${b.id}|${month}`));
       const byLearn = open.find(b => b.id === learned);
@@ -198,6 +201,26 @@ async function syncUser(userId: string, sources: any[]) {
   for (const e of expenses) teach(e.description, 'out', e.category_id, e.person_id);
   for (const i of incomes) teach(i.description, 'in', i.category_id, i.person_id);
   for (const d of done.data ?? []) { teach(d.raw_description || d.description, d.direction, d.category_id, d.person_id, 3); teach(d.description, d.direction, d.category_id, d.person_id, 3); }
+  // Certeza: a mesma descrição (2 palavras) já foi confirmada por você, sempre (ou quase) com a mesma categoria
+  const sure = new Map<string, Map<string, number>>();
+  for (const d of done.data ?? []) {
+    const k = whoKey(d);
+    if (!k) continue;
+    const key = `${d.direction}:${k}`;
+    const m = sure.get(key) ?? new Map();
+    const id = `${d.category_id}|${d.person_id ?? ''}`;
+    m.set(id, (m.get(id) ?? 0) + 1);
+    sure.set(key, m);
+  }
+  const certain = (r: Row) => {
+    const m = sure.get(`${r.direction}:${whoKey(r)}`);
+    if (!m) return null;
+    const total = [...m.values()].reduce((a, b) => a + b, 0);
+    const [best, n] = [...m.entries()].sort((a, b) => b[1] - a[1])[0];
+    if (n / total < 0.75) return null;
+    const [category_id, person_id] = best.split('|');
+    return { category_id, person_id: person_id || null };
+  };
   const suggest = (desc: string, raw: string, dir: string) => {
     for (const text of [raw, desc]) {
       const k = keyOf(text);
@@ -213,7 +236,7 @@ async function syncUser(userId: string, sources: any[]) {
     return null;
   };
 
-  let inserted = 0, fresh = 0;
+  let inserted = 0, fresh = 0, autoCount = 0;
   const errors: string[] = [];
 
   for (const src of sources) {
@@ -291,7 +314,7 @@ async function syncUser(userId: string, sources: any[]) {
             const description = describe(t, link.kind, counterpart);
             const amount = Math.abs(value);
             rows.push({
-              user_id: userId, link_id: link.id, pluggy_id: t.id, date: brDate(t.date), description, raw_description: tidy(t.description || ''),
+              id: crypto.randomUUID(), user_id: userId, link_id: link.id, pluggy_id: t.id, date: brDate(t.date), description, raw_description: tidy(t.description || ''),
               amount, direction, method: pd.paymentMethod || t.operationType || (isCard ? 'CARTAO' : null),
               counterpart: counterpart ? title(counterpart) : null,
               installment_number: total && total > 1 ? number : null, installments_total: total && total > 1 ? total : null,
@@ -365,10 +388,29 @@ async function syncUser(userId: string, sources: any[]) {
             }
           }
 
+          // Lança sozinho o que é certeza: conta/receita fixa que você já ligou a esta descrição,
+          // ou descrição que você já confirmou com a mesma categoria. Dá para desfazer na tela Revisar.
+          const autoRows: Row[] = [];
+          for (const r of rows) {
+            if (r.state !== 'new' || r.pending) continue;
+            if (link.kind === 'CREDIT' && !link.credit_card_id) continue;
+            const learnedId = learnedRec.get(`${r.direction}:${whoKey(r)}`);
+            const recOk = (r.recurring_bill_id || r.recurring_income_id) === learnedId && !!learnedId;
+            const c = certain(r);
+            if (recOk) autoRows.push(r);
+            else if (c && !r.recurring_bill_id && !r.recurring_income_id) { r.category_id = c.category_id; if (c.person_id) r.person_id = c.person_id; autoRows.push(r); }
+          }
+
           const { error } = await admin.from('bank_transactions').upsert(rows, { onConflict: 'pluggy_id', ignoreDuplicates: true });
           if (error) throw error;
           inserted += rows.length;
-          fresh += rows.filter(r => r.state === 'new').length;
+          let launched = 0;
+          for (const r of autoRows) {
+            try { if (await launch(userId, r, link, bills, recIncomes)) launched++; }
+            catch (e) { console.error('auto', r.description, (e as Error).message); }
+          }
+          autoCount += launched;
+          fresh += rows.filter(r => r.state === 'new').length - launched;
         }
 
         // ---- investimentos (caixinhas, CDB...) deste banco conectado ----
@@ -431,7 +473,7 @@ async function syncUser(userId: string, sources: any[]) {
   }
   try { await applyInvestments(userId, appInv, invLinks, pendingInv, baselined); }
   catch (e) { errors.push(`Investimentos: ${(e as Error).message || e}`); }
-  return { inserted, fresh, errors };
+  return { inserted, fresh, auto: autoCount, errors };
 }
 
 // Leva o saldo do banco para o investimento do app: compras viram aporte, resgates viram resgate
@@ -491,19 +533,74 @@ async function applyInvestments(userId: string, appInv: Row[], links: Row[], pen
   }
 }
 
+function paymentMethodFor(r: Row, link: Row) {
+  if (link.kind === 'CREDIT') return 'Cartão de Crédito';
+  const m = String(r.method || '').toUpperCase();
+  if (m === 'PIX' || m === 'TED' || m === 'DOC') return 'Pix';
+  if (m === 'BOLETO' || m.includes('CONVENIO')) return 'Boleto';
+  if (/d[eé]bito|compra/i.test(r.raw_description || '')) return 'Cartão de Débito';
+  return 'Pix';
+}
+async function launch(userId: string, r: Row, link: Row, bills: Row[], recIncomes: Row[]) {
+  if (!r.category_id) return false;
+  const rec = r.direction === 'out' ? bills.find(b => b.id === r.recurring_bill_id) : recIncomes.find(i => i.id === r.recurring_income_id);
+  const description = rec ? `${r.direction === 'out' ? 'Pagamento' : 'Recebimento'}: ${rec.name}` : r.description;
+  const notes = '[Open Finance] lançado sozinho';
+  let ids: string[] = [];
+  if (r.direction === 'out') {
+    const method = paymentMethodFor(r, link);
+    const base = {
+      user_id: userId, category_id: r.category_id, person_id: r.person_id, payment_method: method,
+      credit_card_id: method === 'Cartão de Crédito' ? link.credit_card_id : null, bank_id: link.bank_id ?? null,
+      is_fixed: !!r.recurring_bill_id, recurring_bill_id: r.recurring_bill_id ?? null, status: 'paid', notes,
+    };
+    const payloads: Row[] = [];
+    if (r.installments_total && r.installments_total > 1) {
+      const from = r.purchase_date || r.date;
+      for (let i = r.installment_number || 1; i <= r.installments_total; i++) {
+        payloads.push({ ...base, description: `${description} (${i}/${r.installments_total})`, amount: r.amount, date: addMonths(from, i - 1) });
+      }
+    } else payloads.push({ ...base, description, amount: r.amount, date: r.date });
+    const { data, error } = await admin.from('expenses').insert(payloads).select('id');
+    if (error) throw error;
+    ids = (data ?? []).map(x => x.id);
+  } else {
+    const { data, error } = await admin.from('incomes').insert({
+      user_id: userId, description, amount: r.amount, date: r.date, category_id: r.category_id, person_id: r.person_id,
+      bank_id: link.bank_id ?? null, recurring_income_id: r.recurring_income_id ?? null, status: 'paid', received: true, notes,
+    }).select('id');
+    if (error) throw error;
+    ids = (data ?? []).map(x => x.id);
+  }
+  if (!ids.length) return false;
+  const { error } = await admin.from('bank_transactions').update({
+    state: 'done', reviewed_at: new Date().toISOString(), description, auto_launched: true, created_ids: ids,
+    category_id: r.category_id, person_id: r.person_id,
+    ...(r.direction === 'out' ? { expense_id: ids[0] } : { income_id: ids[0] }),
+  }).eq('id', r.id).eq('state', 'new');
+  if (error) throw error;
+  return true;
+}
+
 async function notify(userId: string) {
-  const { data: pend } = await admin.from('bank_transactions').select('id').eq('user_id', userId).eq('state', 'new').eq('notified', false);
-  const n = pend?.length ?? 0;
-  if (!n) return 0;
+  const [{ data: pend }, { data: autos }] = await Promise.all([
+    admin.from('bank_transactions').select('id').eq('user_id', userId).eq('state', 'new').eq('notified', false),
+    admin.from('bank_transactions').select('id').eq('user_id', userId).eq('auto_launched', true).eq('notified', false),
+  ]);
+  const n = pend?.length ?? 0, a = autos?.length ?? 0;
+  if (!n && !a) return 0;
   const { data: cfg } = await admin.rpc('get_push_config').single();
   const { data: subs } = await admin.from('push_subscriptions').select('id, endpoint, p256dh, auth').eq('user_id', userId);
   if (cfg?.public_key && subs?.length) {
     webpush.setVapidDetails(cfg.subject, cfg.public_key, cfg.private_key);
-    const note = JSON.stringify({
-      title: `📥 ${n} ${n === 1 ? 'lançamento novo' : 'lançamentos novos'} para revisar`,
-      body: 'Vieram do banco. Toque para conferir e lançar em segundos.',
-      tag: 'revisar', url: '/revisar',
-    });
+    const auto = `${a} ${a === 1 ? 'lançado sozinho' : 'lançados sozinhos'}`;
+    const note = JSON.stringify(n
+      ? { title: `📥 ${n} ${n === 1 ? 'lançamento novo' : 'lançamentos novos'} para revisar`,
+          body: a ? `E ${auto} (o que você já conhecia). Toque para conferir.` : 'Vieram do banco. Toque para conferir e lançar em segundos.',
+          tag: 'revisar', url: '/revisar' }
+      : { title: `✅ ${a} ${a === 1 ? 'movimentação do banco lançada' : 'movimentações do banco lançadas'} sozinha${a === 1 ? '' : 's'}`,
+          body: 'Eram coisas que você já tinha confirmado antes. Dá para desfazer em Revisar.',
+          tag: 'revisar', url: '/revisar' });
     for (const s of subs) {
       try { await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, note, { TTL: 60 * 60 * 12 }); }
       catch (e) {
@@ -512,8 +609,9 @@ async function notify(userId: string) {
       }
     }
   }
-  await admin.from('bank_transactions').update({ notified: true }).in('id', pend!.map(p => p.id));
-  return n;
+  const ids = [...(pend ?? []), ...(autos ?? [])].map(p => p.id);
+  await admin.from('bank_transactions').update({ notified: true }).in('id', ids);
+  return n + a;
 }
 
 Deno.serve(async (req) => {
@@ -537,10 +635,10 @@ Deno.serve(async (req) => {
     const byUser = new Map<string, any[]>();
     for (const a of accs ?? []) byUser.set(a.user_id, [...(byUser.get(a.user_id) ?? []), a]);
 
-    const result = { ok: true, inserted: 0, fresh: 0, notified: 0, errors: [] as string[] };
+    const result = { ok: true, inserted: 0, fresh: 0, auto: 0, notified: 0, errors: [] as string[] };
     for (const [userId, sources] of byUser) {
       const r = await syncUser(userId, sources);
-      result.inserted += r.inserted; result.fresh += r.fresh; result.errors.push(...r.errors);
+      result.inserted += r.inserted; result.fresh += r.fresh; result.auto += r.auto; result.errors.push(...r.errors);
       if (fromCron && body?.push !== false) result.notified += await notify(userId);
     }
     return json(result);

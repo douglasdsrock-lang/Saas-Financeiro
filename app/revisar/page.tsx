@@ -8,11 +8,11 @@ import Modal from '@/components/ui/modal';
 import BankLogo from '@/components/bank-logo';
 import { toast } from '@/components/toast';
 import {
-  Check, X, RefreshCcw, Link2, ChevronDown, ChevronUp, AlertCircle, Inbox, Plus, Trash2, Undo2, Clock,
+  Check, X, RefreshCcw, Link2, ChevronDown, ChevronUp, AlertCircle, Inbox, Plus, Trash2, Undo2, Clock, Sparkles, Combine,
 } from 'lucide-react';
 
 // Caixa de revisão: movimentações que vieram do banco (Open Finance / Meu Pluggy).
-// Nada vira saída ou entrada sem você confirmar aqui.
+// O que você já confirmou antes entra sozinho (e pode ser desfeito aqui); o resto espera você conferir.
 
 type Tx = {
   id: string; link_id: string; date: string; description: string; raw_description: string | null; amount: number;
@@ -21,6 +21,7 @@ type Tx = {
   reason: string | null; category_id: string | null; person_id: string | null; pending: boolean;
   expense_id: string | null; income_id: string | null;
   recurring_bill_id: string | null; recurring_income_id: string | null;
+  auto_launched?: boolean; created_ids?: string[] | null;
 };
 type Link = {
   id: string; source_id: string; kind: 'BANK' | 'CREDIT'; name: string; number: string | null; owner: string | null;
@@ -54,6 +55,9 @@ function paymentMethodFor(t: Tx, link?: Link) {
 export default function RevisarPage() {
   const [items, setItems] = useState<Tx[]>([]);
   const [hidden, setHidden] = useState<Tx[]>([]);
+  const [autoDone, setAutoDone] = useState<Tx[]>([]);
+  const [showAuto, setShowAuto] = useState(false);
+  const [matchFor, setMatchFor] = useState<Tx | null>(null);
   const [links, setLinks] = useState<Link[]>([]);
   const [sources, setSources] = useState<Source[]>([]);
   const [categories, setCategories] = useState<any[]>([]);
@@ -70,7 +74,8 @@ export default function RevisarPage() {
   const [connOpen, setConnOpen] = useState(false);
 
   const load = useCallback(async () => {
-    const [tx, hid, ln, src, cat, ppl, bk, cc, rb, ri] = await Promise.all([
+    const since = new Date(Date.now() - 45 * 86400000).toISOString();
+    const [tx, hid, ln, src, cat, ppl, bk, cc, rb, ri, au] = await Promise.all([
       supabase.from('bank_transactions').select('*').eq('state', 'new').order('date', { ascending: false }),
       supabase.from('bank_transactions').select('*').eq('state', 'auto').order('date', { ascending: false }).limit(200),
       supabase.from('bank_links').select('*').order('created_at'),
@@ -81,6 +86,7 @@ export default function RevisarPage() {
       supabase.from('credit_cards').select('id, name, bank, bank_id, holder_id').order('name'),
       supabase.from('recurring_bills').select('id, name, amount, payment_method, category_id, responsible_id').eq('active', true).order('name'),
       supabase.from('recurring_incomes').select('id, name, amount, category_id, person_id').eq('active', true).order('name'),
+      supabase.from('bank_transactions').select('*').eq('auto_launched', true).gte('created_at', since).order('date', { ascending: false }).limit(150),
     ]);
     if (tx.error) toast.error(`Erro ao carregar: ${tx.error.message}`);
     setItems((tx.data as Tx[]) ?? []);
@@ -93,6 +99,7 @@ export default function RevisarPage() {
     setCards(cc.data ?? []);
     setRBills((rb.data ?? []).filter((b: any) => !/cart[aã]o de cr[eé]dito/i.test(b.payment_method || '')));
     setRIncomes(ri.data ?? []);
+    setAutoDone((au.data as Tx[]) ?? []);
     setLoading(false);
   }, []);
 
@@ -127,7 +134,13 @@ export default function RevisarPage() {
       if (error) throw error;
       await load();
       if (data?.errors?.length) toast.error(data.errors.join(' · '));
-      else if (!quiet) toast.success(data?.fresh ? `${data.fresh} ${data.fresh === 1 ? 'lançamento novo' : 'lançamentos novos'} do banco.` : 'Nada novo no banco por enquanto.');
+      else if (!quiet) {
+        const parts = [
+          data?.fresh ? `${data.fresh} para conferir` : '',
+          data?.auto ? `${data.auto} ${data.auto === 1 ? 'lançado sozinho' : 'lançados sozinhos'}` : '',
+        ].filter(Boolean);
+        toast.success(parts.length ? `Do banco: ${parts.join(' · ')}.` : 'Nada novo no banco por enquanto.');
+      }
     } catch (e: any) {
       toast.error(`Não consegui buscar no banco: ${e?.message ?? e}`);
     } finally {
@@ -212,6 +225,29 @@ export default function RevisarPage() {
     setItems(list => [t, ...list].sort((a, b) => b.date.localeCompare(a.date)));
   };
 
+  // Desfaz um lançamento automático: apaga o que foi criado e devolve para a revisão
+  const undoAuto = async (t: Tx) => {
+    if (!window.confirm(`Desfazer "${t.description}"? O lançamento sai do app e a movimentação volta para você conferir.`)) return;
+    setBusy(b => ({ ...b, [t.id]: true }));
+    try {
+      const ids = (t.created_ids?.length ? t.created_ids : [t.expense_id || t.income_id]).filter(Boolean) as string[];
+      if (ids.length) {
+        const { error } = await supabase.from(t.direction === 'out' ? 'expenses' : 'incomes').delete().in('id', ids);
+        if (error) throw error;
+      }
+      const back = { state: 'new', auto_launched: false, created_ids: null, expense_id: null, income_id: null, reviewed_at: null };
+      const { error } = await supabase.from('bank_transactions').update(back).eq('id', t.id);
+      if (error) throw error;
+      setAutoDone(list => list.filter(x => x.id !== t.id));
+      setItems(list => [{ ...t, ...back } as Tx, ...list].sort((a, b) => b.date.localeCompare(a.date)));
+      toast.success('Desfeito. Está de volta na lista para conferir.');
+    } catch (e: any) {
+      toast.error(`Não consegui desfazer: ${e?.message ?? e}`);
+    } finally {
+      setBusy(b => ({ ...b, [t.id]: false }));
+    }
+  };
+
   const ready = items.filter(t => val(t, 'category_id') && !(linkById.get(t.link_id)?.kind === 'CREDIT' && !linkById.get(t.link_id)?.credit_card_id));
   const confirmAll = async () => {
     let n = 0;
@@ -252,7 +288,7 @@ export default function RevisarPage() {
               )}
             </h1>
             <p className="text-text-secondary text-sm">
-              Vêm do banco pelo Open Finance. Nada entra no app sem você confirmar.
+              Vêm do banco pelo Open Finance. O que você já confirmou antes entra sozinho; o resto espera você aqui.
               {lastSync && <> Última busca: {new Date(lastSync).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}.</>}
             </p>
           </div>
@@ -376,6 +412,9 @@ export default function RevisarPage() {
                       );
                     })()}
                     <div className="flex items-center gap-2 ml-auto">
+                      <button onClick={() => setMatchFor(t)} className="h-9 px-3.5 rounded-full text-sm text-text-secondary hover:text-foreground hover:bg-white/[0.06] inline-flex items-center gap-1.5 cursor-pointer" title={out ? 'Esse pagamento quitou saídas que já estão no app' : 'Esse dinheiro pagou entradas que já estão no app (ex.: dois freelas pagos juntos)'}>
+                        <Combine className="w-4 h-4" /> Já está no app
+                      </button>
                       <button onClick={() => ignore(t)} className="h-9 px-3.5 rounded-full text-sm text-text-secondary hover:text-foreground hover:bg-white/[0.06] inline-flex items-center gap-1.5 cursor-pointer" title={out ? 'Não é gasto (transferência, reembolso…)' : 'Não é receita (transferência, devolução…)'}>
                         <X className="w-4 h-4" /> Ignorar
                       </button>
@@ -389,6 +428,35 @@ export default function RevisarPage() {
             })}
           </section>
         ))}
+
+        {/* Lançados sozinhos */}
+        {autoDone.length > 0 && (
+          <div className="card !p-3">
+            <button onClick={() => setShowAuto(s => !s)} className="w-full flex items-center justify-between px-2 py-1 text-sm cursor-pointer">
+              <span className="inline-flex items-center gap-2"><Sparkles className="w-4 h-4 text-accent" />
+                <span><b>{autoDone.length}</b> {autoDone.length === 1 ? 'lançado sozinho' : 'lançados sozinhos'} nos últimos 45 dias <span className="text-text-secondary">(coisas que você já tinha confirmado antes)</span></span>
+              </span>
+              {showAuto ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
+            {showAuto && (
+              <ul className="mt-2 divide-y divide-white/[0.06]">
+                {autoDone.map(t => (
+                  <li key={t.id} className={cn('flex items-center gap-3 px-2 py-2.5 text-sm', busy[t.id] && 'opacity-60 pointer-events-none')}>
+                    <span className="font-mono text-xs text-text-secondary w-16 shrink-0">{ddmm(t.date)}</span>
+                    <span className="flex-1 min-w-0">
+                      <span className="block truncate">{t.description}</span>
+                      <span className="block text-xs text-text-secondary">{categories.find(c => c.id === t.category_id)?.name ?? 'Sem categoria'} · {accountLabel(linkById.get(t.link_id))}</span>
+                    </span>
+                    <span className={cn('whitespace-nowrap', t.direction === 'out' ? 'text-danger' : 'text-accent')}>{t.direction === 'out' ? '−' : '+'} {brl(Number(t.amount))}</span>
+                    <button onClick={() => undoAuto(t)} className="h-8 px-3 rounded-full text-xs text-text-secondary hover:text-foreground hover:bg-white/[0.06] inline-flex items-center gap-1 cursor-pointer" title="Apagar o lançamento e trazer de volta para conferir">
+                      <Undo2 className="w-3.5 h-3.5" /> Desfazer
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
 
         {/* Escondidos automaticamente */}
         {hidden.length > 0 && (
@@ -420,6 +488,16 @@ export default function RevisarPage() {
         )}
       </div>
 
+      <MatchModal
+        t={matchFor}
+        link={matchFor ? linkById.get(matchFor.link_id) : undefined}
+        categories={categories}
+        defaultCategory={matchFor ? val(matchFor, 'category_id') : null}
+        defaultPerson={matchFor ? val(matchFor, 'person_id') : null}
+        onClose={() => setMatchFor(null)}
+        onDone={(id) => { setItems(list => list.filter(x => x.id !== id)); setMatchFor(null); load(); }}
+      />
+
       <Connections
         open={connOpen}
         onClose={() => setConnOpen(false)}
@@ -431,6 +509,138 @@ export default function RevisarPage() {
         onChanged={async (resync) => { await load(); if (resync) await sync(true); }}
       />
     </SidebarLayout>
+  );
+}
+
+// ---------------- Já está no app: um pagamento que quitou lançamentos existentes ----------------
+type Entry = { id: string; description: string; amount: number; date: string; status: string | null };
+function MatchModal({ t, link, categories, defaultCategory, defaultPerson, onClose, onDone }: {
+  t: Tx | null; link?: Link; categories: any[]; defaultCategory: string | null; defaultPerson: string | null;
+  onClose: () => void; onDone: (id: string) => void;
+}) {
+  const [list, setList] = useState<Entry[]>([]);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [extraCat, setExtraCat] = useState<string>('');
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const out = t?.direction === 'out';
+  const table = out ? 'expenses' : 'incomes';
+
+  useEffect(() => {
+    if (!t) return;
+    setPicked(new Set()); setExtraCat(defaultCategory ?? ''); setLoading(true);
+    (async () => {
+      const from = addMonths(t.date, -4), to = addMonths(t.date, 2);
+      const sel = 'id, description, amount, date, status' + (out ? ', payment_method' : '');
+      const [pend, near, used] = await Promise.all([
+        supabase.from(table).select(sel).eq('status', 'pending'),
+        supabase.from(table).select(sel).gte('date', from).lte('date', to),
+        supabase.from('bank_transactions').select(out ? 'expense_id' : 'income_id').not(out ? 'expense_id' : 'income_id', 'is', null),
+      ]);
+      const taken = new Set(((used.data as any[]) ?? []).map(r => r.expense_id || r.income_id));
+      const seen = new Set<string>();
+      const all = [...((pend.data as any[]) ?? []), ...((near.data as any[]) ?? [])].filter(e => {
+        if (seen.has(e.id) || taken.has(e.id)) return false;
+        seen.add(e.id);
+        if (out && /cart[aã]o de cr[eé]dito/i.test(e.payment_method || '')) return false; // compras no cartão não saem da conta
+        return Number(e.amount) <= Number(t.amount) + 0.01;
+      }).map(e => ({ ...e, date: String(e.date).slice(0, 10), amount: Number(e.amount) }));
+      const target = Number(t.amount);
+      all.sort((a, b) => (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1)
+        || Math.abs(a.amount - target) - Math.abs(b.amount - target)
+        || Math.abs(Date.parse(a.date) - Date.parse(t.date)) - Math.abs(Date.parse(b.date) - Date.parse(t.date)));
+      setList(all.slice(0, 40));
+      setLoading(false);
+    })();
+  }, [t, out, table, defaultCategory]);
+
+  if (!t) return null;
+  const total = list.filter(e => picked.has(e.id)).reduce((s, e) => s + e.amount, 0);
+  const diff = Math.round((Number(t.amount) - total) * 100) / 100;
+  const toggle = (id: string) => setPicked(p => { const n = new Set(p); n.has(id) ? n.delete(id) : n.add(id); return n; });
+  const cats = categories.filter(c => c.type === (out ? 'expense' : 'income'));
+
+  const save = async () => {
+    if (!picked.size) return toast.info('Marque o que esse valor pagou.');
+    if (diff < -0.009) return toast.info('Os marcados passam do valor que veio do banco.');
+    if (diff > 0.009 && !extraCat) return toast.info('Escolha a categoria da diferença.');
+    setSaving(true);
+    try {
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) throw new Error('Sessão expirada.');
+      const ids = Array.from(picked);
+      const patch: any = { status: 'paid', date: `${t.date}T12:00:00`, bank_id: link?.bank_id ?? null };
+      if (!out) patch.received = true;
+      const { error } = await supabase.from(table).update(patch).in('id', ids);
+      if (error) throw error;
+      if (diff > 0.009) {
+        const extra: any = {
+          user_id: user.id, description: `${t.description} (diferença)`, amount: diff, date: `${t.date}T12:00:00`,
+          category_id: extraCat, person_id: defaultPerson, bank_id: link?.bank_id ?? null, status: 'paid', notes: '[Open Finance]',
+        };
+        if (out) Object.assign(extra, { payment_method: 'Pix', is_fixed: false });
+        else extra.received = true;
+        const { error: e2 } = await supabase.from(table).insert([extra]);
+        if (e2) throw e2;
+      }
+      const { error: e3 } = await supabase.from('bank_transactions').update({
+        state: 'auto', reason: 'Já estava lançado', reviewed_at: new Date().toISOString(),
+        ...(out ? { expense_id: ids[0] } : { income_id: ids[0] }),
+      }).eq('id', t.id);
+      if (e3) throw e3;
+      toast.success(ids.length > 1 ? `Juntado: ${ids.length} lançamentos marcados como ${out ? 'pagos' : 'recebidos'}.` : `Marcado como ${out ? 'pago' : 'recebido'}.`);
+      onDone(t.id);
+    } catch (e: any) {
+      toast.error(`Erro: ${e?.message ?? e}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal isOpen={!!t} onClose={onClose} title="Já está no app" maxWidth="max-w-xl">
+      <div className="flex flex-col gap-3 text-sm">
+        <p className="text-text-secondary">
+          <b className="text-foreground">{t.description}</b> · {ddmm(t.date)} · <b className={out ? 'text-danger' : 'text-accent'}>{brl(Number(t.amount))}</b><br />
+          Marque {out ? 'as saídas' : 'as entradas'} que esse valor {out ? 'pagou' : 'pagou de uma vez'}. Elas ficam {out ? 'pagas' : 'recebidas'} nesta data e nesta conta.
+        </p>
+        {loading ? <div className="skeleton h-40 rounded-2xl" /> : list.length === 0 ? (
+          <p className="text-text-secondary">Nada parecido no app. Use “Lançar” para criar o lançamento.</p>
+        ) : (
+          <ul className="flex flex-col gap-1.5 max-h-[45vh] overflow-y-auto pr-1">
+            {list.map(e => (
+              <li key={e.id}>
+                <label className={cn('flex items-center gap-3 rounded-2xl border px-3 py-2.5 cursor-pointer', picked.has(e.id) ? 'border-accent/60 bg-accent/[0.06]' : 'border-white/[0.08] hover:bg-white/[0.03]')}>
+                  <input type="checkbox" checked={picked.has(e.id)} onChange={() => toggle(e.id)} className="accent-[var(--accent)]" />
+                  <span className="flex-1 min-w-0">
+                    <span className="block truncate">{e.description}</span>
+                    <span className="block text-xs text-text-secondary">{ddmm(e.date)}{e.status === 'pending' ? ' · pendente' : ''}</span>
+                  </span>
+                  <span className="whitespace-nowrap font-medium">{brl(e.amount)}</span>
+                </label>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="rounded-2xl bg-white/[0.04] px-3 py-2.5 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <span>Marcado: <b>{brl(total)}</b> de {brl(Number(t.amount))}</span>
+          {picked.size > 0 && diff < -0.009 && <span className="text-danger">passou {brl(-diff)} do valor do banco</span>}
+          {picked.size > 0 && diff > 0.009 && (
+            <span className="flex flex-wrap items-center gap-2">
+              <span>sobra <b>{brl(diff)}</b>, que vira um lançamento extra em</span>
+              <select value={extraCat} onChange={e => setExtraCat(e.target.value)} className={cn(fieldClass, 'w-44', !extraCat && 'border-amber-500/60')} aria-label="Categoria da diferença">
+                <option value="">Categoria…</option>
+                {cats.map(c => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+            </span>
+          )}
+        </div>
+        <div className="flex justify-end gap-2">
+          <button onClick={onClose} className="btn-secondary !py-2.5">Voltar</button>
+          <button onClick={save} disabled={saving || !picked.size} className="btn-primary !py-2.5 disabled:opacity-60">{saving ? 'Salvando…' : 'Confirmar'}</button>
+        </div>
+      </div>
+    </Modal>
   );
 }
 

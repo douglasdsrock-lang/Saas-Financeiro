@@ -1,7 +1,8 @@
 // Função do Supabase que manda a notificação push de contas a vencer.
 // - Chamada todo dia às 8h (horário de Brasília) pelo pg_cron, com o cabeçalho x-cron-secret: avisa todos os usuários.
 // - Chamada pelo app com o login do usuário (botão "Enviar teste"): avisa só esse usuário, mesmo sem contas.
-// Manda uma notificação por conta a pagar ou recebimento (atrasados até 7 dias e o que vence em até 3 dias).
+// Manda uma notificação por conta a pagar ou recebimento (atrasados até 7 dias e o que vence em até 3 dias),
+// lembra entradas que ficaram pendentes há muito tempo (a cada 15 dias) e, no dia 1, manda o fechamento do mês anterior.
 // As chaves de notificação (VAPID) são geradas aqui na primeira execução e guardadas no banco (schema private).
 import { createClient } from 'npm:@supabase/supabase-js@2';
 import webpush from 'npm:web-push@3.6.7';
@@ -21,6 +22,8 @@ const json = (body: unknown, status = 200) =>
 const WINDOW_DAYS = 3;   // avisa o que vence de hoje até daqui a 3 dias
 const LATE_DAYS = 7;     // e o que atrasou há até 7 dias (atrasos mais antigos não ficam apitando todo dia)
 const MAX_PER_DAY = 10;  // teto de notificações por pessoa por dia
+const STALE_EVERY = 15;  // entrada pendente há mais de 7 dias: lembra a cada 15 dias de atraso
+const MONTHS = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
 const CARD = ['Cartão de Crédito', 'Cartão de crédito'];
 
 // ---------- datas (strings AAAA-MM-DD, sem fuso) ----------
@@ -58,6 +61,7 @@ async function dueItems(userId: string, today: string): Promise<Item[]> {
     admin.from('incomes').select('id, description, amount, date, status, recurring_income_id').eq('user_id', userId).gte('date', prevStart),
     admin.from('recurring_incomes').select('id, name, amount, due_day').eq('user_id', userId).eq('active', true),
   ]);
+  const stale = await admin.from('incomes').select('id, description, amount, date').eq('user_id', userId).eq('status', 'pending').lt('date', from);
   const pending = pend.data ?? [];
   const paidList = paid.data ?? [];
   const all = [...pending, ...paidList];
@@ -74,6 +78,14 @@ async function dueItems(userId: string, today: string): Promise<Item[]> {
   for (const i of incomes) {
     if (i.status !== 'pending') continue;
     put(`inc-${i.id}`, { date: String(i.date).slice(0, 10), name: i.description, amount: Number(i.amount), kind: 'Receita', receive: true });
+  }
+  // Entradas pendentes há mais tempo (freela que não caiu ou que caiu e ninguém marcou): lembra a cada 15 dias
+  for (const i of stale.data ?? []) {
+    const d = String(i.date).slice(0, 10);
+    const late = Math.round((Date.parse(today) - Date.parse(d)) / 86400000);
+    if (late > LATE_DAYS && late % STALE_EVERY === 0) {
+      items.set(`old-${i.id}`, { key: `old-${i.id}`, date: d, name: i.description, amount: Number(i.amount), kind: 'Ainda não recebido', receive: true });
+    }
   }
 
   // Mês atual e, se a janela virar o mês, o seguinte
@@ -114,10 +126,43 @@ async function dueItems(userId: string, today: string): Promise<Item[]> {
   return Array.from(items.values()).sort((a, b) => a.date.localeCompare(b.date));
 }
 
+// Fechamento do mês anterior (dia 1): quanto entrou, saiu, sobrou e o maior gasto
+async function monthClose(userId: string, today: string) {
+  const [ty, tm] = parts(today);
+  const y = tm === 1 ? ty - 1 : ty, m0 = tm === 1 ? 11 : tm - 2;
+  const { start, end } = monthBounds(y, m0);
+  const [inc, exp] = await Promise.all([
+    admin.from('incomes').select('amount, status').eq('user_id', userId).gte('date', start).lte('date', end),
+    admin.from('expenses').select('amount, description, categories(name)').eq('user_id', userId).gte('date', start).lte('date', end),
+  ]);
+  const inSum = (inc.data ?? []).filter(i => i.status !== 'pending').reduce((s, i) => s + Number(i.amount), 0);
+  // Pagamento de fatura não conta: as compras do cartão já entram uma a uma (mesma regra do Relatório)
+  const outs = (exp.data ?? []).filter(e => !String(e.description || '').startsWith('Pagamento Fatura'));
+  const outSum = outs.reduce((s, e) => s + Number(e.amount), 0);
+  if (!inSum && !outSum) return null;
+  const byCat = new Map<string, number>();
+  for (const e of outs) { const c = (e as any).categories?.name || 'Sem categoria'; byCat.set(c, (byCat.get(c) ?? 0) + Number(e.amount)); }
+  const top = [...byCat.entries()].sort((a, b) => b[1] - a[1])[0];
+  const left = inSum - outSum;
+  const name = MONTHS[m0][0].toUpperCase() + MONTHS[m0].slice(1);
+  return {
+    title: left >= 0 ? `📊 ${name} fechou: sobraram ${brl(left)}` : `📊 ${name} fechou no vermelho: ${brl(left)}`,
+    body: `Entrou ${brl(inSum)} · saiu ${brl(outSum)}${top ? ` · maior gasto: ${top[0]} (${brl(top[1])})` : ''}`,
+    tag: `fechamento-${y}-${m0 + 1}`, url: '/relatorio',
+  };
+}
+
 // Uma notificação por conta ou recebimento
 function notification(it: Item, today: string, test: boolean) {
   const days = Math.round((Date.parse(it.date) - Date.parse(today)) / 86400000);
   let when: string;
+  if (it.kind === 'Ainda não recebido') {
+    return {
+      title: `💰 ${it.name} · ${brl(it.amount)}${test ? ' (teste)' : ''}`,
+      body: `Ainda pendente desde ${ddmm(it.date)} (${-days} dias). Já caiu? Marque como recebido.`,
+      tag: `item-${it.key}`, url: '/entradas',
+    };
+  }
   if (it.receive) {
     when = days < 0 ? `Atrasado desde ${ddmm(it.date)}` : days === 0 ? 'Para receber hoje' : days === 1 ? `Para receber amanhã (${ddmm(it.date)})` : `Para receber em ${days} dias (${ddmm(it.date)})`;
   } else {
@@ -161,6 +206,19 @@ Deno.serve(async (req) => {
     // Quem chamou: o agendamento (todos) ou o app (só o usuário logado, em modo teste)
     let onlyUser: string | null = null;
     const fromCron = req.headers.get('x-cron-secret') === cfg.cron_secret;
+    const cronBody = fromCron ? await req.clone().json().catch(() => ({})) : {};
+    if (fromCron && cronBody?.dry) {
+      // Teste do agendamento: devolve o que seria enviado, sem mandar nada (today pode ser simulado)
+      const day = cronBody.today || todaySP();
+      const { data: us } = await admin.from('push_subscriptions').select('user_id');
+      const out: Record<string, unknown> = {};
+      for (const u of new Set((us ?? []).map(x => x.user_id))) {
+        const items = await dueItems(u, day);
+        const close = day.slice(8) === '01' ? await monthClose(u, day) : null;
+        out[u] = [...(close ? [close] : []), ...notificationsFor(items, day, false)];
+      }
+      return json({ ok: true, today: day, notifications: out });
+    }
     if (!fromCron) {
       const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
       const { data: u } = token ? await admin.auth.getUser(token) : { data: { user: null } };
@@ -187,7 +245,8 @@ Deno.serve(async (req) => {
     let sent = 0, removed = 0, skipped = 0;
     for (const [userId, list] of byUser) {
       const items = await dueItems(userId, today);
-      const notes = notificationsFor(items, today, !fromCron);
+      const close = fromCron && today.slice(8) === '01' ? await monthClose(userId, today) : null;
+      const notes = [...(close ? [close] : []), ...notificationsFor(items, today, !fromCron)];
       if (!notes.length) { skipped++; continue; }
       for (const s of list!) {
         let gone = false;
