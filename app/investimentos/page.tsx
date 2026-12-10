@@ -44,6 +44,8 @@ export default function InvestimentosPage() {
   const [selectedHistoryAsset, setSelectedHistoryAsset] = useState<any | null>(null);
   // Taxa diária do CDI para comparar o rendimento de cada ativo
   const [cdiIndex, setCdiIndex] = useState<CdiIndex | null>(null);
+  // Investimentos que o Open Finance atualiza sozinho: nome do ativo → última leitura do banco
+  const [fromBank, setFromBank] = useState<Record<string, string>>({});
 
   // Bulk Selection States
   const [selectedInvestmentIds, setSelectedInvestmentIds] = useState<string[]>([]);
@@ -64,11 +66,17 @@ export default function InvestimentosPage() {
         return data || [];
       };
 
-      const [c, b, p] = await Promise.all([
+      const [c, b, p, links] = await Promise.all([
         fetchTable('categories', supabase.from('categories').select('*').eq('type', 'investment').eq('user_id', user.id)),
         fetchTable('banks', supabase.from('banks').select('*, people:person_id(name)').eq('user_id', user.id)),
-        fetchTable('people', supabase.from('people').select('*').eq('user_id', user.id))
+        fetchTable('people', supabase.from('people').select('*').eq('user_id', user.id)),
+        fetchTable('investment_links', supabase.from('investment_links').select('asset_name, updated_at').eq('ignored', false).not('asset_name', 'is', null))
       ]);
+      const seen: Record<string, string> = {};
+      for (const l of links as { asset_name: string; updated_at: string }[]) {
+        if (!seen[l.asset_name] || l.updated_at > seen[l.asset_name]) seen[l.asset_name] = l.updated_at;
+      }
+      setFromBank(seen);
       setCategories(c);
       setBanks(b);
       setPeople(p);
@@ -687,6 +695,15 @@ export default function InvestimentosPage() {
                             {asset.bank && <span className="bg-white/[0.05] px-2 py-0.5 rounded-full truncate">{asset.bank}</span>}
                             {asset.person && <span className="bg-white/[0.05] px-2 py-0.5 rounded-full truncate">{asset.person}</span>}
                           </div>
+                          {fromBank[asset.asset_name] && (
+                            <span
+                              className="inline-flex items-center gap-1 text-[11px] text-invest-text mt-1.5"
+                              title="O saldo vem do banco pelo Open Finance e é atualizado todo dia"
+                            >
+                              <RefreshCcw className="w-3 h-3" />
+                              Atualizado pelo banco {format(new Date(fromBank[asset.asset_name]), "dd/MM 'às' HH:mm")}
+                            </span>
+                          )}
                         </div>
                         <button
                           onClick={() => setSelectedHistoryAsset(asset)}

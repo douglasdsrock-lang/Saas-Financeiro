@@ -89,3 +89,30 @@ select cron.schedule('pluggy-sync-diario', '30 10 * * *', $$
     timeout_milliseconds := 120000
   );
 $$);
+
+-- ---------- Investimentos pelo Open Finance ----------
+-- Cada título do banco (ex.: cada depósito na caixinha do Nubank vira um CDB) soma num investimento do app (asset_name).
+-- A função pluggy-sync lança compras como aporte, resgates como resgate e a diferença como rendimento (um por mês).
+create table if not exists public.investment_links (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  source_id uuid,
+  item_id text not null,
+  pluggy_investment_id text not null unique,
+  name text, subtype text, issuer text, rate numeric, rate_type text,
+  balance numeric not null default 0,   -- líquido
+  gross numeric not null default 0,     -- bruto
+  status text,
+  asset_name text,
+  use_gross boolean not null default false,
+  since date,
+  ignored boolean not null default false,
+  updated_at timestamptz not null default now(),
+  created_at timestamptz not null default now()
+);
+create index if not exists investment_links_user_idx on public.investment_links(user_id);
+alter table public.investment_links enable row level security;
+create policy "dono_gerencia_os_proprios_dados" on public.investment_links
+  for all to authenticated using ((select auth.uid()) = user_id) with check ((select auth.uid()) = user_id);
+alter table public.investments add column if not exists pluggy_ref text;
+create unique index if not exists investments_pluggy_ref_uq on public.investments(user_id, pluggy_ref) where pluggy_ref is not null;

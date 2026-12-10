@@ -110,7 +110,7 @@ type Row = Record<string, any>;
 async function syncUser(userId: string, sources: any[]) {
   // O que o app já tem (para não duplicar e para sugerir categoria)
   const since = addDays(new Date().toISOString().slice(0, 10), -400);
-  const [exp, inc, links, cards, banks, cats, done, linked, rbills, rincs] = await Promise.all([
+  const [exp, inc, links, cards, banks, cats, done, linked, rbills, rincs, inv, invl] = await Promise.all([
     admin.from('expenses').select('id, description, amount, date, payment_method, credit_card_id, category_id, person_id, recurring_bill_id').eq('user_id', userId).gte('date', since),
     admin.from('incomes').select('id, description, amount, date, category_id, person_id, recurring_income_id').eq('user_id', userId).gte('date', since),
     admin.from('bank_links').select('*').eq('user_id', userId),
@@ -121,8 +121,14 @@ async function syncUser(userId: string, sources: any[]) {
     admin.from('bank_transactions').select('expense_id, income_id, group_key, date, state, recurring_bill_id, recurring_income_id').eq('user_id', userId),
     admin.from('recurring_bills').select('id, name, amount, due_day, payment_method, category_id, responsible_id').eq('user_id', userId).eq('active', true),
     admin.from('recurring_incomes').select('id, name, amount, due_day, category_id, person_id').eq('user_id', userId).eq('active', true),
+    admin.from('investments').select('id, asset_name, type, amount, date, category_id, bank_id, person_id, pluggy_ref, created_at').eq('user_id', userId),
+    admin.from('investment_links').select('*').eq('user_id', userId),
   ]);
   const expenses = exp.data ?? [], incomes = inc.data ?? [];
+  const appInv: Row[] = inv.data ?? [];
+  const invLinks: Row[] = invl.data ?? [];
+  const pendingInv: { link: Row; t: any }[] = []; // compras/resgates dos títulos, para virar aporte/resgate
+  const baselined = new Set<string>();             // títulos ligados a um investimento do app nesta rodada
   const usedExp = new Set((linked.data ?? []).map(r => r.expense_id).filter(Boolean));
   const usedInc = new Set((linked.data ?? []).map(r => r.income_id).filter(Boolean));
   const knownGroups = new Set((linked.data ?? []).map(r => r.group_key).filter(Boolean));
@@ -358,6 +364,56 @@ async function syncUser(userId: string, sources: any[]) {
           inserted += rows.length;
           fresh += rows.filter(r => r.state === 'new').length;
         }
+
+        // ---- investimentos (caixinhas, CDB...) deste banco conectado ----
+        const invRes = await get(key, `/investments?itemId=${itemId}&pageSize=500`);
+        if (invRes.ok) {
+          const person = src.person_id ?? null;
+          const bk = bankKey(siblingBank?.name) ?? bankKey(accs[0]?.name) ?? bankKey(invRes.body.results?.[0]?.issuer);
+          for (const v of invRes.body.results ?? []) {
+            const fields = {
+              name: tidy(v.name || 'Investimento'), subtype: v.subtype ?? null, issuer: v.issuer ?? null, rate: v.rate ?? null, rate_type: v.rateType ?? null,
+              balance: Number(v.balance) || 0, gross: Number(v.amount ?? v.balance) || 0, status: v.status ?? null, updated_at: new Date().toISOString(),
+            };
+            let il = invLinks.find(l => l.pluggy_investment_id === v.id);
+            const wasClosed = il?.status === 'TOTAL_WITHDRAWAL';
+            if (il) {
+              await admin.from('investment_links').update(fields).eq('id', il.id);
+              Object.assign(il, fields);
+            } else {
+              // Título novo: se outro título deste banco já soma num investimento do app, vai para o mesmo (ex.: cada depósito na caixinha vira um CDB)
+              const sib = invLinks.find(l => l.item_id === itemId && l.asset_name && !l.ignored);
+              let asset: string | null = sib?.asset_name ?? null;
+              if (!asset) {
+                const bankRow = (banks.data ?? []).find(b => bankKey(b.name) === bk && (!person || b.person_id === person));
+                const names = [...new Set(appInv.filter(i => bankRow && i.bank_id === bankRow.id && (!person || !i.person_id || i.person_id === person)).map(i => i.asset_name))];
+                if (names.length === 1) asset = names[0];
+              }
+              const ins = await admin.from('investment_links').insert({
+                user_id: userId, source_id: src.id, item_id: itemId, pluggy_investment_id: v.id, ...fields,
+                asset_name: asset, use_gross: sib?.use_gross ?? false, since: sib?.since ?? null,
+              }).select().single();
+              if (ins.error) throw ins.error;
+              il = ins.data;
+              invLinks.push(il!);
+              if (sib && baselined.has(sib.id)) baselined.add(il!.id); // mesmo ponto de partida do irmão
+            }
+            const link = il!;
+            if (!link.asset_name || link.ignored) continue;
+            if (!link.since) {
+              // Ponto de partida: o que já está no app até o último lançamento desse investimento
+              const last = appInv.filter(i => i.asset_name === link.asset_name).map(i => String(i.date).slice(0, 10)).sort().pop();
+              link.since = last ?? brDate(new Date().toISOString());
+              await admin.from('investment_links').update({ since: link.since }).eq('id', link.id);
+              baselined.add(link.id);
+            }
+            if (wasClosed) continue;
+            const tx = await get(key, `/investments/${v.id}/transactions?pageSize=500`);
+            for (const t of tx.ok ? tx.body.results ?? [] : []) {
+              if (String(t.date).slice(0, 10) > link.since && (t.type === 'BUY' || t.type === 'SELL')) pendingInv.push({ link, t });
+            }
+          }
+        }
       }
       await admin.rpc('pluggy_mark_synced', { p_id: src.id, p_error: null });
     } catch (e) {
@@ -367,7 +423,66 @@ async function syncUser(userId: string, sources: any[]) {
       await admin.rpc('pluggy_mark_synced', { p_id: src.id, p_error: msg });
     }
   }
+  try { await applyInvestments(userId, appInv, invLinks, pendingInv, baselined); }
+  catch (e) { errors.push(`Investimentos: ${(e as Error).message || e}`); }
   return { inserted, fresh, errors };
+}
+
+// Leva o saldo do banco para o investimento do app: compras viram aporte, resgates viram resgate
+// e a diferença que sobra é o rendimento (um lançamento por mês, atualizado a cada busca).
+async function applyInvestments(userId: string, appInv: Row[], links: Row[], pending: { link: Row; t: any }[], baselined: Set<string>) {
+  const signed = (r: Row) => (r.type === 'resgate' ? -Number(r.amount) : Number(r.amount));
+  const r2 = (n: number) => Math.round(n * 100) / 100;
+  const today = brDate(new Date().toISOString());
+  const assets = [...new Set(links.filter(l => l.asset_name && !l.ignored).map(l => l.asset_name as string))];
+  for (const asset of assets) {
+    const ls = links.filter(l => l.asset_name === asset && !l.ignored);
+    const rows = appInv.filter(r => r.asset_name === asset);
+    const tmpl = [...rows].sort((a, b) => String(b.date).localeCompare(String(a.date)) || String(b.created_at).localeCompare(String(a.created_at)))[0];
+    if (!tmpl) continue;
+    const base = { user_id: userId, asset_name: asset, category_id: tmpl.category_id, bank_id: tmpl.bank_id, person_id: tmpl.person_id };
+
+    // Primeira vez: usa o valor (bruto ou líquido) que bate com o que você vinha anotando
+    if (ls.every(l => baselined.has(l.id))) {
+      const ledger = rows.reduce((s, r) => s + signed(r), 0);
+      const g = ls.reduce((s, l) => s + Number(l.gross), 0), n = ls.reduce((s, l) => s + Number(l.balance), 0);
+      const useGross = Math.abs(g - ledger) < Math.abs(n - ledger);
+      await admin.from('investment_links').update({ use_gross: useGross }).in('id', ls.map(l => l.id));
+      ls.forEach(l => { l.use_gross = useGross; });
+    }
+
+    // Compras e resgates
+    for (const { t } of pending.filter(p => p.link.asset_name === asset)) {
+      const ref = `tx:${t.id}`;
+      if (rows.some(r => r.pluggy_ref === ref)) continue;
+      const type = t.type === 'BUY' ? 'aporte' : 'resgate';
+      const amount = r2(Math.abs(Number(t.amount) || 0));
+      const date = String(t.date).slice(0, 10);
+      if (!amount) continue;
+      const manual = rows.find(r => !r.pluggy_ref && r.type === type && Math.abs(Number(r.amount) - amount) < 0.01 && daysBetween(String(r.date).slice(0, 10), date) <= 5);
+      if (manual) { await admin.from('investments').update({ pluggy_ref: ref }).eq('id', manual.id); manual.pluggy_ref = ref; continue; }
+      const ins = await admin.from('investments').insert({ ...base, type, amount, date, notes: '[Open Finance]', pluggy_ref: ref }).select().single();
+      if (ins.error) throw ins.error;
+      rows.push(ins.data); appInv.push(ins.data);
+    }
+
+    // Rendimento: o que falta para chegar ao saldo do banco
+    const target = ls.reduce((s, l) => s + Number(l.use_gross ? l.gross : l.balance), 0);
+    const diff = r2(target - rows.reduce((s, r) => s + signed(r), 0));
+    if (Math.abs(diff) < 0.01) continue;
+    const ref = `saldo:${asset}:${today.slice(0, 7)}`;
+    const cur = rows.find(r => r.pluggy_ref === ref);
+    if (cur) {
+      const amount = r2(Number(cur.amount) + diff);
+      const { error } = await admin.from('investments').update({ amount, date: today }).eq('id', cur.id);
+      if (error) throw error;
+      cur.amount = amount; cur.date = today;
+    } else {
+      const ins = await admin.from('investments').insert({ ...base, type: 'rendimento', amount: diff, date: today, notes: '[Open Finance] saldo do banco', pluggy_ref: ref }).select().single();
+      if (ins.error) throw ins.error;
+      rows.push(ins.data); appInv.push(ins.data);
+    }
+  }
 }
 
 async function notify(userId: string) {
