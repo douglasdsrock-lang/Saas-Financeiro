@@ -388,6 +388,10 @@ async function syncUser(userId: string, sources: any[]) {
             }
           }
 
+          // A pessoa é sempre o dono da conta (conta da Ale → Ale); o histórico só sugere a categoria.
+          const guessed = new Map<string, string | null>();
+          if (link.person_id) for (const r of rows) if (r.state === 'new') { guessed.set(r.id, r.person_id ?? null); r.person_id = link.person_id; }
+
           // Lança sozinho o que é certeza: conta/receita fixa que você já ligou a esta descrição,
           // ou descrição que você já confirmou com a mesma categoria. Dá para desfazer na tela Revisar.
           const autoRows: Row[] = [];
@@ -397,8 +401,11 @@ async function syncUser(userId: string, sources: any[]) {
             const learnedId = learnedRec.get(`${r.direction}:${whoKey(r)}`);
             const recOk = (r.recurring_bill_id || r.recurring_income_id) === learnedId && !!learnedId;
             const c = certain(r);
-            if (recOk) autoRows.push(r);
-            else if (c && !r.recurring_bill_id && !r.recurring_income_id) { r.category_id = c.category_id; if (c.person_id) r.person_id = c.person_id; autoRows.push(r); }
+            // Só lança sozinho quando o histórico é do mesmo dono da conta: o que você confirmou na sua conta
+            // não vale como certeza na conta da Ale (e vice-versa); esses ficam para conferir.
+            const holderOk = (p: string | null | undefined) => !link.person_id || !p || p === link.person_id;
+            if (recOk && holderOk(guessed.has(r.id) ? guessed.get(r.id) : r.person_id)) autoRows.push(r);
+            else if (c && !r.recurring_bill_id && !r.recurring_income_id && holderOk(c.person_id)) { r.category_id = c.category_id; if (c.person_id) r.person_id = c.person_id; autoRows.push(r); }
           }
 
           const { error } = await admin.from('bank_transactions').upsert(rows, { onConflict: 'pluggy_id', ignoreDuplicates: true });
