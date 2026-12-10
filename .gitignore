@@ -56,3 +56,6 @@ supabase/*.local.sql
 # Cloudflare Workers (OpenNext)
 /.open-next/
 /.wrangler/
+
+# gerado automaticamente pelo Next.js
+AGENTS.md
