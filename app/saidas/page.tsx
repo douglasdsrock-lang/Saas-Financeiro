@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState, useRef } from 'react';
-import { supabase } from '@/lib/supabase';
+import { supabase, getHouseholdUser } from '@/lib/supabase';
 import { handleSupabaseError, formatDate, cn } from '@/lib/utils';
 import { Card } from '@/components/ui/card';
 import Modal from '@/components/ui/modal';
@@ -106,7 +106,7 @@ export default function SaidasPage() {
 
   const fetchHelpers = React.useCallback(async () => {
     try {
-      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      const { data: { user }, error: authError } = await getHouseholdUser();
       if (authError) throw authError;
       if (!user) return;
 
@@ -145,7 +145,7 @@ export default function SaidasPage() {
     setError(null);
     setSelectedExpenseIds([]);
     try {
-      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      const { data: { user }, error: authError } = await getHouseholdUser();
       if (authError) throw authError;
       if (!user) return;
 
@@ -211,7 +211,7 @@ export default function SaidasPage() {
 
   const fetchMonthlyExpenses = React.useCallback(async () => {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const { data: { user } } = await getHouseholdUser();
       if (!user) return;
 
       const now = new Date();
@@ -366,7 +366,7 @@ export default function SaidasPage() {
         }));
       }
       
-      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      const { data: { user }, error: authError } = await getHouseholdUser();
       if (authError) throw authError;
       if (!user) throw new Error('Usuário não autenticado.');
       
@@ -469,7 +469,7 @@ export default function SaidasPage() {
     setImporting(true);
     setImportError(null);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const { data: { user } } = await getHouseholdUser();
       if (!user) throw new Error('Usuário não autenticado.');
       
       const payloads = itemsToImport.map(t => ({
@@ -504,7 +504,7 @@ export default function SaidasPage() {
 
   const onSubmit = async (formData: any) => {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const { data: { user } } = await getHouseholdUser();
       if (!user) return;
 
       const installmentsCount = Number(formData.installments_count) || 1;

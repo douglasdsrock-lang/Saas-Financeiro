@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { differenceInCalendarMonths, format, parseISO } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { Edit2, Flag, Plus, Trash2 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { supabase, getHouseholdUser } from '@/lib/supabase';
 import Modal from '@/components/ui/modal';
 import { toast } from '@/components/toast';
 import { cn } from '@/lib/utils';
@@ -48,7 +48,7 @@ export default function SavingsGoals({ refreshKey = 0 }: { refreshKey?: number }
 
   const load = useCallback(async () => {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const { data: { user } } = await getHouseholdUser();
       if (!user) return;
       const [g, inv] = await Promise.all([
         supabase.from('savings_goals').select('id, name, target_amount, target_date, asset_names').eq('user_id', user.id).order('created_at'),
@@ -123,7 +123,7 @@ export default function SavingsGoals({ refreshKey = 0 }: { refreshKey?: number }
         const { error } = await supabase.from('savings_goals').update(payload).eq('id', editing.id);
         if (error) throw error;
       } else {
-        const { data: { user } } = await supabase.auth.getUser();
+        const { data: { user } } = await getHouseholdUser();
         if (!user) return;
         const { error } = await supabase.from('savings_goals').insert([{ ...payload, user_id: user.id }]);
         if (error) throw error;

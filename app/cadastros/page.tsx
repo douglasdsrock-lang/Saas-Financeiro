@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { supabase } from '@/lib/supabase';
+import { supabase, getHouseholdUser } from '@/lib/supabase';
 import { handleSupabaseError } from '@/lib/utils';
 import { Card } from '@/components/ui/card';
 import Modal from '@/components/ui/modal';
@@ -78,7 +78,7 @@ export default function CadastrosPage() {
 
   const fetchHelpers = React.useCallback(async () => {
     try {
-      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      const { data: { user }, error: authError } = await getHouseholdUser();
       if (authError) throw authError;
       if (!user) return;
 
@@ -121,7 +121,7 @@ export default function CadastrosPage() {
     setLoading(true);
     setError(null);
     try {
-      const { data: { user }, error: authError } = await supabase.auth.getUser();
+      const { data: { user }, error: authError } = await getHouseholdUser();
       if (authError) throw authError;
       if (!user) return;
 
@@ -155,7 +155,7 @@ export default function CadastrosPage() {
   const onSubmit = async (formData: any) => {
     setError(null);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const { data: { user } } = await getHouseholdUser();
       if (!user) return;
 
 
@@ -499,7 +499,7 @@ export default function CadastrosPage() {
     setSuggestOpen(true);
     setSuggestLoading(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const { data: { user } } = await getHouseholdUser();
       if (!user) return;
       const now = new Date();
       const pad = (n: number) => String(n).padStart(2, '0');
@@ -553,7 +553,7 @@ export default function CadastrosPage() {
     if (chosen.length === 0) return;
     setSuggestSaving(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const { data: { user } } = await getHouseholdUser();
       if (!user) return;
       const payload = chosen.map(x => ({ category_id: x.id, limit_amount: Number(x.value.replace(',', '.')), user_id: user.id }));
       const { error } = await supabase.from('category_budgets').upsert(payload, { onConflict: 'user_id,category_id' });

@@ -34,7 +34,7 @@ import {
   XAxis,
   YAxis
 } from 'recharts';
-import { supabase } from '@/lib/supabase';
+import { supabase, getHouseholdUser } from '@/lib/supabase';
 import { handleSupabaseError } from '@/lib/utils';
 import { format, startOfMonth, endOfMonth, subMonths, addMonths, subDays, addDays, isSameMonth, differenceInCalendarDays, parseISO } from 'date-fns';
 import { getBillCycle, clampedDate } from '@/lib/finance';
@@ -125,7 +125,7 @@ export default function DashboardPage() {
     if (!isBackground) setLoading(true);
     setError(null);
     try {
-      const { data: authData, error: authError } = await supabase.auth.getUser();
+      const { data: authData, error: authError } = await getHouseholdUser();
       if (authError) {
         console.error('fetchDashboardData: Auth error', authError);
         throw authError;
@@ -878,7 +878,7 @@ export default function DashboardPage() {
 
   const handlePayBill = async (bill: any, opts?: PayOpts): Promise<boolean> => {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const { data: { user } } = await getHouseholdUser();
       if (!user) return false;
 
       const { error } = await supabase.from('expenses').insert([{
@@ -906,7 +906,7 @@ export default function DashboardPage() {
 
   const handleReceiveIncome = async (income: any, opts?: PayOpts): Promise<boolean> => {
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const { data: { user } } = await getHouseholdUser();
       if (!user) return false;
 
       const { error } = await supabase.from('incomes').insert([{
@@ -977,7 +977,7 @@ export default function DashboardPage() {
     }
 
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const { data: { user } } = await getHouseholdUser();
       if (!user) return false;
 
       // 1. Fetch categories to find a suitable one (e.g. "Outros" or "Cartão de Crédito")

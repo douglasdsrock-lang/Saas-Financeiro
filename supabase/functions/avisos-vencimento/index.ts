@@ -223,7 +223,8 @@ Deno.serve(async (req) => {
       const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '');
       const { data: u } = token ? await admin.auth.getUser(token) : { data: { user: null } };
       if (!u?.user) return json({ error: 'Não autorizado.' }, 401);
-      onlyUser = u.user.id;
+      // Login ligado à casa (ex.: Ale) usa os dados do dono da casa
+      onlyUser = ((await admin.rpc('owner_of', { p_user: u.user.id })).data as string | null) ?? u.user.id;
       // { preview: true }: só mostra o texto que seria enviado, sem mandar nada
       const body = await req.json().catch(() => ({}));
       if (body?.preview) {

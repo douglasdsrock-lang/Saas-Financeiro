@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { supabase } from '@/lib/supabase';
+import { supabase, getHouseholdUser } from '@/lib/supabase';
 import { cn } from '@/lib/utils';
 import SidebarLayout from '@/components/sidebar-layout';
 import Modal from '@/components/ui/modal';
@@ -169,7 +169,7 @@ export default function RevisarPage() {
     }
     setBusy(b => ({ ...b, [t.id]: true }));
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const { data: { user } } = await getHouseholdUser();
       if (!user) throw new Error('Sessão expirada.');
       const patch: any = { state: 'done', reviewed_at: new Date().toISOString(), description, category_id, person_id, recurring_bill_id, recurring_income_id };
       if (t.direction === 'out') {
@@ -596,7 +596,7 @@ function MatchModal({ t, link, categories, defaultCategory, defaultPerson, onClo
     if (diff > 0.009 && !extraCat) return toast.info('Escolha a categoria da diferença.');
     setSaving(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const { data: { user } } = await getHouseholdUser();
       if (!user) throw new Error('Sessão expirada.');
       const ids = Array.from(picked);
       const patch: any = { status: 'paid', date: `${t.date}T12:00:00`, bank_id: link?.bank_id ?? null };

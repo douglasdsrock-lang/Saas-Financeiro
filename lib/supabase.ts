@@ -173,3 +173,18 @@ export type Database = {
     };
   };
 };
+
+// Login da casa: quem entra com login próprio ligado à casa (ex.: Ale) vê e grava os dados do dono.
+// Devolve o usuário logado com o id trocado pelo do dono da casa (o próprio id quando não há casa).
+let ownerCache: { user: string; owner: string } | null = null;
+export async function getHouseholdUser() {
+  const res = await supabase.auth.getUser();
+  const user = res?.data?.user;
+  if (!user) return res;
+  if (ownerCache?.user !== user.id) {
+    const { data: owner, error } = await supabase.rpc('data_owner');
+    if (error || !owner) return res;
+    ownerCache = { user: user.id, owner: owner as string };
+  }
+  return { ...res, data: { user: { ...user, id: ownerCache?.owner ?? user.id } } };
+}

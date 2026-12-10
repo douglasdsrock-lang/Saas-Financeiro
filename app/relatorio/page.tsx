@@ -7,7 +7,7 @@ import { addMonths, format, subMonths } from 'date-fns';
 import { ptBR } from 'date-fns/locale';
 import { ArrowLeft, ChevronLeft, ChevronRight, FileDown, FileSpreadsheet, RefreshCcw } from 'lucide-react';
 import SidebarLayout from '@/components/sidebar-layout';
-import { supabase } from '@/lib/supabase';
+import { supabase, getHouseholdUser } from '@/lib/supabase';
 import { toast } from '@/components/toast';
 import { cn } from '@/lib/utils';
 
@@ -51,7 +51,7 @@ function RelatorioContent() {
   const fetchMonth = useCallback(async () => {
     setLoading(true);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const { data: { user } } = await getHouseholdUser();
       if (!user) return;
       const start = `${monthKey}-01T00:00:00`;
       const next = format(addMonths(month, 1), 'yyyy-MM');
