@@ -110,7 +110,11 @@ export default function RevisarPage() {
   const linkById = useMemo(() => new Map(links.map(l => [l.id, l])), [links]);
   const bankById = useMemo(() => new Map(banks.map(b => [b.id, b])), [banks]);
   const cardById = useMemo(() => new Map(cards.map(c => [c.id, c])), [cards]);
-  const val = <K extends keyof Tx>(t: Tx, k: K): Tx[K] => ((edits[t.id]?.[k] ?? t[k]) as Tx[K]);
+  // O que a pessoa escolheu vale mesmo quando é "vazio" (ex.: "Não é conta fixa"); só cai na sugestão se nada foi mexido
+  const val = <K extends keyof Tx>(t: Tx, k: K): Tx[K] => {
+    const e = edits[t.id];
+    return (e && k in e ? e[k] : t[k]) as Tx[K];
+  };
   const setEdit = (id: string, patch: Partial<Tx>) => setEdits(e => ({ ...e, [id]: { ...e[id], ...patch } }));
 
   const accountLabel = (l?: Link) => {
