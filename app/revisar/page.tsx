@@ -7,6 +7,7 @@ import SidebarLayout from '@/components/sidebar-layout';
 import Modal from '@/components/ui/modal';
 import BankLogo from '@/components/bank-logo';
 import { toast } from '@/components/toast';
+import CardChecks from '@/components/card-checks';
 import {
   Check, X, RefreshCcw, Link2, ChevronDown, ChevronUp, AlertCircle, Inbox, Plus, Trash2, Undo2, Clock, Sparkles, Combine, Pencil, StickyNote,
 } from 'lucide-react';
@@ -321,6 +322,9 @@ export default function RevisarPage() {
             <AlertCircle className="w-5 h-5 shrink-0" /> <span className="flex-1">{a.text}</span> <span className="underline shrink-0">Resolver</span>
           </button>
         ))}
+
+        {/* Conferência diária das faturas (só aparece quando achou algo) */}
+        <CardChecks key={lastSync ?? 'x'} onChanged={load} />
 
         {/* Estado vazio: sem conexão */}
         {!loading && sources.length === 0 && (

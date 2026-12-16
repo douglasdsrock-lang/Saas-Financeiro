@@ -152,6 +152,18 @@ async function monthClose(userId: string, today: string) {
   };
 }
 
+// Conferência das faturas (feita na busca do banco): uma notificação por coisa nova que ela achou ou corrigiu
+async function cardCheckNotes(userId: string) {
+  const { data } = await admin.from('card_checks').select('id, kind, status, title, detail')
+    .eq('user_id', userId).eq('notified', false).in('status', ['open', 'fixed']).order('created_at');
+  const notes = (data ?? []).slice(0, 5).map(c => ({
+    title: `${c.status === 'fixed' ? '✅' : '🔎'} ${c.title}`,
+    body: c.status === 'fixed' ? `${c.detail ?? ''} Dá para desfazer em Revisar.` : `${c.detail ?? ''} Toque para conferir.`,
+    tag: `conferencia-${c.id}`, url: '/revisar',
+  }));
+  return { notes, ids: (data ?? []).map(c => c.id) };
+}
+
 // Uma notificação por conta ou recebimento
 function notification(it: Item, today: string, test: boolean) {
   const days = Math.round((Date.parse(it.date) - Date.parse(today)) / 86400000);
@@ -215,7 +227,8 @@ Deno.serve(async (req) => {
       for (const u of new Set((us ?? []).map(x => x.user_id))) {
         const items = await dueItems(u, day);
         const close = day.slice(8) === '01' ? await monthClose(u, day) : null;
-        out[u] = [...(close ? [close] : []), ...notificationsFor(items, day, false)];
+        const checks = await cardCheckNotes(u);
+        out[u] = [...(close ? [close] : []), ...checks.notes, ...notificationsFor(items, day, false)];
       }
       return json({ ok: true, today: day, notifications: out });
     }
@@ -247,7 +260,9 @@ Deno.serve(async (req) => {
     for (const [userId, list] of byUser) {
       const items = await dueItems(userId, today);
       const close = fromCron && today.slice(8) === '01' ? await monthClose(userId, today) : null;
-      const notes = [...(close ? [close] : []), ...notificationsFor(items, today, !fromCron)];
+      const checks = fromCron ? await cardCheckNotes(userId) : { notes: [], ids: [] as string[] };
+      const notes = [...(close ? [close] : []), ...checks.notes, ...notificationsFor(items, today, !fromCron)];
+      if (checks.ids.length) await admin.from('card_checks').update({ notified: true }).in('id', checks.ids);
       if (!notes.length) { skipped++; continue; }
       for (const s of list!) {
         let gone = false;

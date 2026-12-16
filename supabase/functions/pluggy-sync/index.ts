@@ -289,6 +289,23 @@ async function syncUser(userId: string, sources: any[]) {
             await admin.from('bank_links').update({ balance: Number(acc.balance) || 0, balance_at: at }).eq('id', link.id);
           }
 
+          // Faturas fechadas do cartão, como o banco informa (a conferência diária compara com o app)
+          if (acc.type === 'CREDIT') {
+            try {
+              const bl = await get(key, `/bills?accountId=${acc.id}&pageSize=12`);
+              const rows = (bl.ok ? bl.body.results ?? [] : [])
+                .filter((b: any) => b.id && b.dueDate && b.totalAmount != null)
+                .map((b: any) => ({
+                  user_id: userId, link_id: link.id, credit_card_id: link.credit_card_id ?? null, pluggy_id: String(b.id),
+                  due_date: String(b.dueDate).slice(0, 10), total: Math.abs(Number(b.totalAmount) || 0), updated_at: new Date().toISOString(),
+                }));
+              if (rows.length) {
+                const { error: be } = await admin.from('card_bills').upsert(rows, { onConflict: 'pluggy_id' });
+                if (be) console.error('bills', be.message);
+              }
+            } catch (e) { console.error('bills', (e as Error).message); }
+          }
+
           const list = await transactions(key, acc.id, from);
           if (!list.length) continue;
           const ids = list.map((t: any) => t.id);
@@ -515,6 +532,9 @@ async function syncUser(userId: string, sources: any[]) {
   }
   try { await applyInvestments(userId, appInv, invLinks, pendingInv, baselined); }
   catch (e) { errors.push(`Investimentos: ${(e as Error).message || e}`); }
+  // Conferência das faturas: estornos, repetidos e fatura do banco x app (o aviso das 8h conta o que achou)
+  const chk = await admin.rpc('run_card_checks', { p_user: userId });
+  if (chk.error) errors.push(`Conferência das faturas: ${chk.error.message}`);
   return { inserted, fresh, auto: autoCount, errors };
 }
 
