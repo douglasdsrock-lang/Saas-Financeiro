@@ -463,6 +463,27 @@ async function syncUser(userId: string, sources: any[]) {
             const { error: se } = await admin.from(s.table).update(patch).eq('id', s.id).eq('status', 'pending');
             if (se) console.error('settle', s.id, se.message);
           }
+          // Pagamento que o cartão recebeu: lança "Pagamento Fatura <cartão>", igual ao botão Pagar fatura,
+          // para a fatura aparecer paga no app. A saída na conta continua escondida (não conta duas vezes).
+          if (isCard && link.credit_card_id) {
+            const card = (cards.data ?? []).find((c: Row) => c.id === link.credit_card_id);
+            const other = (cats.data ?? []).filter((c: Row) => c.type === 'expense');
+            const categoryId = other.find((c: Row) => plain(c.name).includes('outros'))?.id ?? other.find((c: Row) => plain(c.name).includes('cartao'))?.id ?? other[0]?.id ?? null;
+            for (const r of rows) {
+              if (r.direction !== 'in' || r.reason !== 'Pagamento da fatura' || r.pending || !card) continue;
+              const already = expenses.some(e => e.credit_card_id === card.id && !CARD.includes(e.payment_method)
+                && Math.abs(Number(e.amount) - r.amount) < 0.01 && daysBetween(String(e.date).slice(0, 10), r.date) <= 10);
+              if (already) continue;
+              const payload = {
+                user_id: userId, description: `Pagamento Fatura ${card.name}`, amount: r.amount, date: `${r.date}T12:00:00`,
+                category_id: categoryId, person_id: card.holder_id ?? link.person_id ?? null, payment_method: 'Pix',
+                credit_card_id: card.id, is_fixed: false, status: 'paid', notes: '[Open Finance] baixa da fatura',
+              };
+              const { data: made, error: pe } = await admin.from('expenses').insert(payload).select('id, description, amount, date, status, payment_method, credit_card_id').single();
+              if (pe) console.error('fatura paga', pe.message);
+              else if (made) expenses.push(made);
+            }
+          }
           let launched = 0;
           for (const r of autoRows) {
             try { if (await launch(userId, r, link, bills, recIncomes)) launched++; }
