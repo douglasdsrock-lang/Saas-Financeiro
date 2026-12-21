@@ -43,7 +43,7 @@ import { useChartColors } from '@/components/theme-provider';
 import { ptBR } from 'date-fns/locale';
 import { toast } from '@/components/toast';
 import Modal from '@/components/ui/modal';
-import PushButton from '@/components/push-button';
+import FoodCashCard from '@/components/food-cash-card';
 
 // Data e valor informados ao dar baixa (pagamento ou recebimento)
 type PayOpts = { date: string; amount: number };
@@ -1357,7 +1357,6 @@ export default function DashboardPage() {
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
-            <PushButton />
             <Link href={`/relatorio?mes=${format(currentDate, 'yyyy-MM')}`} className="btn-secondary !py-0 h-11 inline-flex items-center gap-1.5 text-sm">
               <FileText className="w-4 h-4" /> Relatório
             </Link>
@@ -1480,6 +1479,9 @@ export default function DashboardPage() {
             </span>
           </div>
         </section>
+
+        {/* Comida à vista (categoria em destaque) */}
+        <FoodCashCard month={currentDate} />
 
         <section className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
           {/* Fluxo do mês */}
