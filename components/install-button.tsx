@@ -20,7 +20,8 @@ if (typeof window !== 'undefined') {
   });
   // O service worker precisa estar registrado para o app ser instalável e receber notificações.
   if ('serviceWorker' in navigator) {
-    window.addEventListener('load', () => { navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {}); });
+    // O app hidrata depois do "load", então registra na hora
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
   }
 }
 
