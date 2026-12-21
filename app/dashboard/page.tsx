@@ -280,6 +280,11 @@ export default function DashboardPage() {
       const breakdown: any[] = [];
       const currentBillExpenses: any[] = [];
       const cardsOv: any[] = [];
+
+      // Faturas que o banco já fechou (Open Finance): valor exato da fatura que vence no mês exibido
+      const { data: bankBills } = await supabase.from('card_bills').select('credit_card_id, due_date, total')
+        .eq('user_id', user.id).gte('due_date', startStr).lte('due_date', endStr);
+      const isCardMethod = (e: any) => e.payment_method === 'Cartão de Crédito' || e.payment_method === 'Cartão de crédito';
       
       const allPaidCardExpenses = allPaidExpenses.filter((e: any) => 
         e.payment_method === 'Cartão de Crédito' || e.payment_method === 'Cartão de crédito'
@@ -341,8 +346,18 @@ export default function DashboardPage() {
         const paidTotal = cyclePaidExpenses.reduce((sum: number, i: any) => sum + Number(i.amount), 0);
         const pendingTotal = cyclePendingExpenses.reduce((sum: number, i: any) => sum + Number(i.amount), 0);
         
-        const totalBillAmount = paidTotal + pendingTotal;
+        // Fatura fechada no banco: vale o valor do banco (o dia de fechamento do cadastro é só uma estimativa)
+        const bankBill = (bankBills ?? []).filter((b: any) => b.credit_card_id === card.id)
+          .sort((a: any, b: any) => String(b.due_date).localeCompare(String(a.due_date)))[0];
+        const totalBillAmount = bankBill ? Number(bankBill.total) : paidTotal + pendingTotal;
         const totalSpentInCycle = totalBillAmount;
+
+        // Fatura aberta: o que já foi gasto depois do fechamento (vence no mês seguinte)
+        const next = getBillCycle(year, month + 1, closingDay, dueDay);
+        const openTotal = [...allPaidCardExpenses, ...pendingCardExpenses].filter((e: any) => {
+          const d = e.date.split('T')[0];
+          return e.credit_card_id === card.id && d > cycleEndStr && d <= next.end;
+        }).reduce((sum: number, e: any) => sum + Number(e.amount), 0);
         
         const isPaid = isCardBillPaid(card.id);
 
@@ -352,6 +367,11 @@ export default function DashboardPage() {
           closingDay,
           dueDay,
           bill: totalBillAmount,
+          fromBank: !!bankBill,
+          dueDate: bankBill?.due_date ?? null,
+          open: openTotal,
+          openDue: next.due,
+          openStart: format(addDays(parseISO(cycleEndStr), 1), 'yyyy-MM-dd'),
           isPaid,
           limit: Number(card.limit_amount) || 0
         });
@@ -763,12 +783,12 @@ export default function DashboardPage() {
         // Filter paid and pending expenses for this card that fall after the current billing cycle
         const futurePaid = allPaidExpenses.filter((e: any) => {
           const expenseDateStr = e.date.split('T')[0];
-          return e.credit_card_id === card.id && expenseDateStr > cardCycleEndStr;
+          return e.credit_card_id === card.id && isCardMethod(e) && expenseDateStr > cardCycleEndStr;
         });
 
         const futurePending = pendingExpenses.filter((e: any) => {
           const expenseDateStr = e.date.split('T')[0];
-          return e.credit_card_id === card.id && expenseDateStr > cardCycleEndStr;
+          return e.credit_card_id === card.id && isCardMethod(e) && expenseDateStr > cardCycleEndStr;
         });
 
         const futureTotal = [...futurePaid, ...futurePending].reduce((sum: number, e: any) => sum + Number(e.amount), 0);
@@ -2018,7 +2038,8 @@ export default function DashboardPage() {
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
                 {cardsOverview.map(c => {
-                  const used = c.limit > 0 ? Math.min(100, Math.round(((c.bill + c.future) / c.limit) * 100)) : null;
+                  const used = c.limit > 0 ? Math.min(100, Math.round((((c.isPaid ? 0 : c.bill) + c.future) / c.limit) * 100)) : null;
+                  const ddmm = (d: string) => d.slice(8, 10) + '/' + d.slice(5, 7);
                   const status = c.isPaid ? 'Paga' : c.bill > 0 ? 'A pagar' : 'Sem gastos';
                   return (
                     <div key={c.id} className="border border-white/[0.10] rounded-[14px] p-3.5 flex flex-col gap-2">
@@ -2034,6 +2055,13 @@ export default function DashboardPage() {
                       <div className="flex justify-between items-baseline gap-2">
                         <span className="font-display font-semibold text-xl tracking-tight">{brl(c.bill)}</span>
                         <span className={`text-xs ${c.isPaid ? 'text-accent' : 'text-text-secondary'}`}>{status}</span>
+                      </div>
+                      <span className="text-[11px] text-text-secondary -mt-1.5">
+                        {c.dueDate ? `Fatura de ${ddmm(c.dueDate)} · valor do banco` : 'Fatura do mês · estimada'}
+                      </span>
+                      <div className="flex justify-between items-baseline gap-2 border-t border-white/[0.07] pt-2">
+                        <span className="text-xs text-text-secondary">Aberta desde {ddmm(c.openStart)} · vence {ddmm(c.openDue)}</span>
+                        <span className="font-semibold text-sm whitespace-nowrap">{brl(c.open)}</span>
                       </div>
                       {used !== null && (
                         <>
