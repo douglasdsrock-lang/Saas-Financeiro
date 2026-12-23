@@ -43,6 +43,7 @@ import { ptBR } from 'date-fns/locale';
 import { toast } from '@/components/toast';
 import Modal from '@/components/ui/modal';
 import FoodCashCard from '@/components/food-cash-card';
+import CreditCardsBlock from '@/components/credit-cards-block';
 
 // Data e valor informados ao dar baixa (pagamento ou recebimento)
 type PayOpts = { date: string; amount: number };
@@ -103,6 +104,7 @@ export default function DashboardPage() {
   const [activeBudgets, setActiveBudgets] = useState<any[]>([]);
   const [cardsOverview, setCardsOverview] = useState<any[]>([]);
   const [showAllCategories, setShowAllCategories] = useState(false);
+  const [dueListOpen, setDueListOpen] = useState(false);
   // Janela de baixa: pergunta data e valor antes de lançar
   const [payConfirm, setPayConfirm] = useState<any>(null);
   const [payDateValue, setPayDateValue] = useState('');
@@ -347,10 +349,14 @@ export default function DashboardPage() {
 
         // Fatura aberta: o que já foi gasto depois do fechamento (vence no mês seguinte)
         const next = getBillCycle(year, month + 1, closingDay, dueDay);
-        const openTotal = [...allPaidCardExpenses, ...pendingCardExpenses].filter((e: any) => {
+        const openExpenses = [...allPaidCardExpenses, ...pendingCardExpenses].filter((e: any) => {
           const d = e.date.split('T')[0];
           return e.credit_card_id === card.id && d > cycleEndStr && d <= next.end;
-        }).reduce((sum: number, e: any) => sum + Number(e.amount), 0);
+        });
+        const openTotal = openExpenses.reduce((sum: number, e: any) => sum + Number(e.amount), 0);
+        const toPurchase = (e: any) => ({
+          id: e.id, description: e.description, amount: Number(e.amount), date: e.date.split('T')[0], category: e.categories?.name ?? null
+        });
         
         const isPaid = isCardBillPaid(card.id);
 
@@ -366,6 +372,8 @@ export default function DashboardPage() {
           openDue: next.due,
           openStart: format(addDays(parseISO(cycleEndStr), 1), 'yyyy-MM-dd'),
           isPaid,
+          billItems: [...cyclePaidExpenses, ...cyclePendingExpenses].map(toPurchase),
+          openItems: openExpenses.map(toPurchase),
           limit: Number(card.limit_amount) || 0
         });
         
@@ -1169,6 +1177,33 @@ export default function DashboardPage() {
     if (diff === 1) return 'vence amanhã';
     return `vence em ${diff} dias`;
   };
+  const DUE_PREVIEW = 3;
+  const dueRow = (item: any) => {
+    const late = item.date < todayStr;
+    return (
+      <li key={`due-${item.kind}-${item.key}`} className="flex items-center gap-3 py-2.5">
+        <div className="flex-1 min-w-0">
+          <div className="text-sm font-medium truncate" title={item.name}>{item.name}</div>
+          <div className={`text-xs ${late ? 'text-danger' : 'text-text-secondary'}`}>{dueLabel(item.date)}</div>
+        </div>
+        <span className="text-sm font-semibold whitespace-nowrap">{brl(item.amount)}</span>
+        {item.infoOnly ? (
+          <span className="w-9 h-9 shrink-0 rounded-full border border-dashed border-white/[0.16] text-text-secondary flex items-center justify-center" title="Conta do mês que vem: dá baixa quando o mês virar">
+            <BellRing className="w-3.5 h-3.5" />
+          </span>
+        ) : (
+          <button
+            onClick={() => { setDueListOpen(false); openPayConfirm(item); }}
+            className="w-9 h-9 shrink-0 rounded-full border border-white/[0.16] text-accent hover:bg-accent hover:text-on-accent hover:border-accent flex items-center justify-center transition-colors cursor-pointer"
+            aria-label={`${item.doneLabel}: ${item.name}`}
+            title={item.doneLabel}
+          >
+            <Check className="w-4 h-4" strokeWidth={2.4} />
+          </button>
+        )}
+      </li>
+    );
+  };
   const toReceive = agenda.filter(a => a.receive).reduce((s, a) => s + a.amount, 0);
 
   const balanceForecast = stats.predictedBalance;
@@ -1380,9 +1415,9 @@ export default function DashboardPage() {
           </div>
         </section>
 
-        {/* Avisos, comida à vista e cartões: três blocos da mesma altura, com rolagem por dentro */}
+        {/* Vencimentos, comida à vista e cartões: só o principal no card, o detalhe abre em pop-up */}
         <section className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
-          <div className="card !p-5 flex flex-col gap-3 max-h-[400px] lg:max-h-none lg:h-[400px]">
+          <div className="card !p-5 flex flex-col gap-3">
             <h2 className="tag-mono flex items-center gap-2 h-9">
               <BellRing className={`w-3.5 h-3.5 ${overdueCount > 0 ? 'text-danger' : 'text-accent'}`} />Vencimentos
             </h2>
@@ -1400,96 +1435,19 @@ export default function DashboardPage() {
                   </span>
                   <span className="font-display font-extrabold text-[30px] leading-none tracking-tight">{brl(dueSoonTotal)}</span>
                 </div>
-                <ul className="flex-1 min-h-0 overflow-y-auto -mr-2 pr-2 flex flex-col divide-y divide-white/[0.06]">
-                  {dueSoon.map(item => {
-                    const late = item.date < todayStr;
-                    return (
-                      <li key={`due-${item.kind}-${item.key}`} className="flex items-center gap-3 py-2.5">
-                        <div className="flex-1 min-w-0">
-                          <div className="text-sm font-medium truncate" title={item.name}>{item.name}</div>
-                          <div className={`text-xs ${late ? 'text-danger' : 'text-text-secondary'}`}>
-                            {item.date.slice(8, 10)}/{item.date.slice(5, 7)} · {dueLabel(item.date)}
-                          </div>
-                        </div>
-                        <span className="text-sm font-semibold whitespace-nowrap">{brl(item.amount)}</span>
-                        {item.infoOnly ? (
-                          <span className="w-9 h-9 shrink-0 rounded-full border border-dashed border-white/[0.16] text-text-secondary flex items-center justify-center" title="Conta do mês que vem: dá baixa quando o mês virar">
-                            <BellRing className="w-3.5 h-3.5" />
-                          </span>
-                        ) : (
-                          <button
-                            onClick={() => openPayConfirm(item)}
-                            className="w-9 h-9 shrink-0 rounded-full border border-white/[0.16] text-accent hover:bg-accent hover:text-on-accent hover:border-accent flex items-center justify-center transition-colors cursor-pointer"
-                            aria-label={`${item.doneLabel}: ${item.name}`}
-                            title={item.doneLabel}
-                          >
-                            <Check className="w-4 h-4" strokeWidth={2.4} />
-                          </button>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
+                <ul className="flex flex-col divide-y divide-white/[0.06]">{dueSoon.slice(0, DUE_PREVIEW).map(dueRow)}</ul>
+                {dueSoon.length > DUE_PREVIEW && (
+                  <button onClick={() => setDueListOpen(true)} className="mt-auto self-start h-9 px-4 rounded-full border border-white/[0.16] hover:border-accent text-[13px] font-medium transition-colors cursor-pointer">
+                    Ver todas ({dueSoon.length})
+                  </button>
+                )}
               </>
             )}
           </div>
 
           <FoodCashCard />
 
-          <div className="card !p-5 flex flex-col gap-3 max-h-[400px] lg:max-h-none lg:h-[400px] lg:col-span-2 xl:col-span-1">
-            <h2 className="tag-mono flex items-center gap-2 h-9"><CreditCard className="w-3.5 h-3.5 text-accent" />Cartões de crédito</h2>
-            {cardsOverview.length === 0 ? (
-              <p className="text-sm text-text-secondary">
-                Nenhum cartão cadastrado. <Link href="/cadastros" className="text-accent hover:underline">Cadastrar</Link>
-              </p>
-            ) : (
-              <>
-                <div className="flex flex-col gap-1.5">
-                  <span className="text-[13px] text-text-secondary">Gasto nas faturas abertas</span>
-                  <span className="font-display font-extrabold text-[30px] leading-none tracking-tight">
-                    {brl(cardsOverview.reduce((sum, c) => sum + c.open, 0))}
-                  </span>
-                </div>
-                <ul className="flex-1 min-h-0 overflow-y-auto -mr-2 pr-2 flex flex-col divide-y divide-white/[0.06]">
-                  {cardsOverview.map(c => {
-                    const used = c.limit > 0 ? Math.min(100, Math.round((((c.isPaid ? 0 : c.bill) + c.future) / c.limit) * 100)) : null;
-                    const ddmm = (d: string) => d.slice(8, 10) + '/' + d.slice(5, 7);
-                    return (
-                      <li key={c.id} className="flex flex-col gap-1 py-2.5">
-                        <div className="flex justify-between items-baseline gap-3 text-sm">
-                          <span className="flex items-center gap-2 min-w-0">
-                            <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: cardColor(c.name) }} />
-                            <span className="font-medium truncate">{c.name}</span>
-                          </span>
-                          <span className="font-semibold whitespace-nowrap">{brl(c.open)}</span>
-                        </div>
-                        <div className="flex justify-between gap-3 text-xs text-text-secondary">
-                          <span>Aberta desde {ddmm(c.openStart)}</span>
-                          <span>vence {ddmm(c.openDue)}</span>
-                        </div>
-                        <div className="flex justify-between gap-3 text-xs text-text-secondary">
-                          <span title={c.dueDate ? 'Valor informado pelo banco' : 'Valor estimado pelos lançamentos'}>
-                            Fatura do mês{c.dueDate ? '' : ' (estimada)'}: {brl(c.bill)}
-                          </span>
-                          <span className={c.isPaid ? 'text-accent' : c.bill > 0 ? 'text-foreground font-medium' : ''}>
-                            {c.isPaid ? 'Paga' : c.bill > 0 ? 'A pagar' : 'Sem gastos'}
-                          </span>
-                        </div>
-                        {used !== null && (
-                          <div className="flex items-center gap-2 text-xs text-text-secondary">
-                            <div className="h-1.5 flex-1 rounded-full bg-white/[0.07]">
-                              <div className={`h-full rounded-full ${used >= 90 ? 'bg-danger' : 'bg-accent'}`} style={{ width: `${used}%` }} />
-                            </div>
-                            {used}% de {brl(c.limit, 0)}
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              </>
-            )}
-          </div>
+          <CreditCardsBlock cards={cardsOverview} colorOf={cardColor} />
         </section>
 
         <section className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
@@ -2004,6 +1962,10 @@ export default function DashboardPage() {
           )}
         </section>
       </div>
+
+      <Modal isOpen={dueListOpen} onClose={() => setDueListOpen(false)} title="Vencimentos" maxWidth="max-w-lg">
+        <ul className="flex flex-col divide-y divide-white/[0.06]">{dueSoon.map(dueRow)}</ul>
+      </Modal>
 
       {/* Baixa: confirma data e valor antes de lançar */}
       <Modal
