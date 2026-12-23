@@ -11,7 +11,6 @@ import {
   ChevronRight,
   CreditCard,
   FileText,
-  X,
   Plus,
   RefreshCcw,
   TrendingDown,
@@ -54,7 +53,7 @@ const CHART_COLORS = ['#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0
 const CHART_OTHER = '#5D6168';
 
 const brl = (n: number, decimals = 2) =>
-  `R$ ${Number(n || 0).toLocaleString('pt-BR', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
+  `R$\u00A0${Number(n || 0).toLocaleString('pt-BR', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
 
 const compactBRL = (n: number) => {
   const abs = Math.abs(n);
@@ -93,7 +92,6 @@ export default function DashboardPage() {
   const [chartData, setChartData] = useState<any[]>([]);
   const [projectionData, setProjectionData] = useState<any[]>([]);
   const [categoryData, setCategoryData] = useState<any[]>([]);
-  const [cardBreakdown, setCardBreakdown] = useState<any[]>([]);
   const [cardDebtData, setCardDebtData] = useState<any[]>([]);
   const [pendingExpenses, setPendingExpenses] = useState<any[]>([]);
   const [pendingIncomes, setPendingIncomes] = useState<any[]>([]);
@@ -105,15 +103,11 @@ export default function DashboardPage() {
   const [activeBudgets, setActiveBudgets] = useState<any[]>([]);
   const [cardsOverview, setCardsOverview] = useState<any[]>([]);
   const [showAllCategories, setShowAllCategories] = useState(false);
-  // Aviso de vencimento dispensado: guarda qual conjunto de contas foi dispensado (volta no dia seguinte ou se surgir conta nova)
   // Janela de baixa: pergunta data e valor antes de lançar
   const [payConfirm, setPayConfirm] = useState<any>(null);
   const [payDateValue, setPayDateValue] = useState('');
   const [payAmountValue, setPayAmountValue] = useState('');
   const [paySaving, setPaySaving] = useState(false);
-  const [hiddenDueKey, setHiddenDueKey] = useState<string | null>(() =>
-    typeof window !== 'undefined' ? window.localStorage.getItem('due-alert-hidden') : null
-  );
 
   const fetchDashboardData = React.useCallback(async (isBackground = false) => {
     if (!supabase) {
@@ -277,7 +271,6 @@ export default function DashboardPage() {
       let pendingCardTotal = 0;
       let totalCardSpending = 0;
       let paidCardExpensesInCycle = 0;
-      const breakdown: any[] = [];
       const currentBillExpenses: any[] = [];
       const cardsOv: any[] = [];
 
@@ -399,29 +392,8 @@ export default function DashboardPage() {
           }).reduce((sum: number, i: any) => sum + Number(i.amount), 0);
         }
         
-        // Use totalBillAmount for totalCardSpending to match the breakdown
         totalCardSpending += totalBillAmount;
         
-        // Add to breakdown for chart (Focus on what's currently owed/pending for the current bill)
-        if (totalBillAmount > 0) {
-          const bank = banks.find((b: any) => b.id === card.bank_id);
-          let color = bank?.color || '#3b82f6';
-          const bankName = bank?.name?.toLowerCase() || '';
-          if (!bank?.color) {
-            if (bankName.includes('nubank')) color = '#8A05BE';
-            else if (bankName.includes('inter')) color = '#FF7A00';
-            else if (bankName.includes('itau') || bankName.includes('itaú')) color = '#EC7000';
-            else if (bankName.includes('santander')) color = '#CC0000';
-            else if (bankName.includes('bradesco')) color = '#ED1C24';
-          }
-
-          breakdown.push({
-            name: card.name,
-            value: totalBillAmount,
-            color: color
-          });
-        }
-
         // Add to currentBillExpenses for category chart
         currentBillExpenses.push(...cyclePaidExpenses, ...cyclePendingExpenses);
         recurringItems.forEach((rb: any) => {
@@ -454,7 +426,6 @@ export default function DashboardPage() {
       // We don't need to add currentMonthPaidCard again.
       currentBillExpenses.push(...currentMonthPaidCard);
 
-      setCardBreakdown(breakdown.sort((a, b) => b.value - a.value));
       setCardBillReminders(cardBills.filter(bill => !bill.isPaid && bill.amount > 0));
 
       // Separate pending non-card expenses
@@ -1165,12 +1136,6 @@ export default function DashboardPage() {
   const overdueCount = dueSoon.filter(a => a.date < todayStr).length;
   const upcomingCount = dueSoon.length - overdueCount;
   const dueSoonTotal = dueSoon.reduce((s, a) => s + a.amount, 0);
-  const dueAlertKey = `${todayStr}|${dueSoon.map(a => a.key).join(',')}`;
-  const showDueAlert = dueSoon.length > 0 && hiddenDueKey !== dueAlertKey;
-  const hideDueAlert = () => {
-    window.localStorage.setItem('due-alert-hidden', dueAlertKey);
-    setHiddenDueKey(dueAlertKey);
-  };
   const openPayConfirm = (item: any) => {
     setPayConfirm(item);
     // Já venceu: sugere a data do vencimento (quem entra dias depois costuma ter pago no dia); senão, hoje
@@ -1367,103 +1332,34 @@ export default function DashboardPage() {
           </div>
         </header>
 
-        {/* Comida à vista: gasto e disponível no ciclo do dia 15 */}
-        <FoodCashCard />
-
-        {/* Aviso de vencimento */}
-        {showDueAlert && (
-          <section
-            className={`card !p-4 sm:!p-5 flex flex-col gap-3 border ${overdueCount > 0 ? '!border-danger/40' : '!border-accent/30'}`}
-            aria-label="Contas a vencer"
-          >
-            <div className="flex items-start gap-3">
-              <span className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 ${overdueCount > 0 ? 'bg-danger/15 text-danger' : 'bg-accent/15 text-accent'}`}>
-                <BellRing className="w-5 h-5" />
-              </span>
-              <div className="flex-1 min-w-0">
-                <h2 className="font-semibold text-[17px] leading-snug">
-                  {overdueCount > 0 && <span className="text-danger">{overdueCount} {overdueCount === 1 ? 'conta vencida' : 'contas vencidas'}</span>}
-                  {overdueCount > 0 && upcomingCount > 0 && ' e '}
-                  {upcomingCount > 0 && `${upcomingCount} ${upcomingCount === 1 ? 'vence' : 'vencem'} nos próximos ${DUE_WINDOW} dias`}
-                </h2>
-                <p className="text-sm text-text-secondary">Total de {brl(dueSoonTotal)}. Marque como pago aqui mesmo.</p>
-              </div>
-              <button
-                onClick={hideDueAlert}
-                className="w-9 h-9 -mr-1 -mt-1 rounded-full flex items-center justify-center text-text-secondary hover:text-foreground hover:bg-white/[0.08] shrink-0 cursor-pointer"
-                aria-label="Dispensar aviso por hoje"
-                title="Dispensar por hoje"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4 gap-2">
-              {dueSoon.map(item => {
-                const late = item.date < todayStr;
-                return (
-                  <div key={`due-${item.kind}-${item.key}`} className="flex items-center gap-3 rounded-[14px] bg-white/[0.04] px-3 py-2.5">
-                    <div className="w-9 shrink-0 text-center">
-                      <div className={`font-display font-extrabold text-lg leading-none ${late ? 'text-danger' : ''}`}>{item.date.slice(8, 10)}</div>
-                      <div className="font-mono text-[10px] text-text-secondary uppercase">
-                        {format(parseISO(item.date), 'MMM', { locale: ptBR }).replace('.', '')}
-                      </div>
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <div className="text-sm font-medium truncate">{item.name}</div>
-                      <div className={`text-xs ${late ? 'text-danger' : 'text-text-secondary'}`}>
-                        {item.kind} · {dueLabel(item.date)}
-                      </div>
-                    </div>
-                    <span className="text-sm font-semibold whitespace-nowrap">{brl(item.amount)}</span>
-                    {item.infoOnly ? (
-                      <span className="w-9 h-9 shrink-0 rounded-full border border-dashed border-white/[0.16] text-text-secondary flex items-center justify-center" title="Conta do mês que vem: dá baixa quando o mês virar">
-                        <BellRing className="w-3.5 h-3.5" />
-                      </span>
-                    ) : (
-                    <button
-                      onClick={() => openPayConfirm(item)}
-                      className="w-9 h-9 shrink-0 rounded-full border border-white/[0.16] text-accent hover:bg-accent hover:text-on-accent hover:border-accent flex items-center justify-center transition-colors cursor-pointer"
-                      aria-label={`${item.doneLabel}: ${item.name}`}
-                      title={item.doneLabel}
-                    >
-                      <Check className="w-4 h-4" strokeWidth={2.4} />
-                    </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        )}
-
         {/* Números do mês */}
-        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5 gap-4">
-          <div className="bg-accent text-on-accent rounded-[18px] p-5 flex flex-col gap-2.5">
+        <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 min-[87.5rem]:grid-cols-5 gap-4">
+          <div className="bg-accent text-on-accent rounded-[18px] p-5 lg:col-span-2 min-[87.5rem]:col-span-1 flex flex-col gap-2.5">
             <span className="font-mono text-xs">SALDO DO MÊS</span>
-            <span className="font-display font-extrabold text-[30px] leading-none tracking-tight">{brl(stats.balance)}</span>
+            <span className="font-display font-extrabold text-[30px] min-[87.5rem]:max-2xl:text-[25px] leading-none tracking-tight">{brl(stats.balance)}</span>
             <div className="h-2 rounded-full bg-on-accent/15">
               <div className="h-full rounded-full bg-on-accent" style={{ width: `${Math.min(100, usedPct)}%` }} />
             </div>
             <span className="text-[13px] font-medium">Previsto no fim do mês: {brl(balanceForecast)}</span>
           </div>
 
-          <div className="card !p-5 flex flex-col gap-2.5">
+          <div className="card !p-5 lg:col-span-2 min-[87.5rem]:col-span-1 flex flex-col gap-2.5">
             <span className="tag-mono flex items-center gap-2"><TrendingUp className="w-3.5 h-3.5 text-accent" />Entradas</span>
-            <span className="font-display font-semibold text-[28px] leading-none tracking-tight">{brl(stats.totalIncome)}</span>
+            <span className="font-display font-semibold text-[28px] min-[87.5rem]:max-2xl:text-[24px] leading-none tracking-tight">{brl(stats.totalIncome)}</span>
             <span className="text-[13px] text-text-secondary">Previsto: <span className="text-accent font-medium">{brl(stats.predictedIncome)}</span></span>
             <span className="text-xs text-text-secondary">{brl(toReceive)} ainda a receber</span>
           </div>
 
-          <div className="card !p-5 flex flex-col gap-2.5">
+          <div className="card !p-5 lg:col-span-2 min-[87.5rem]:col-span-1 flex flex-col gap-2.5">
             <span className="tag-mono flex items-center gap-2"><TrendingDown className="w-3.5 h-3.5 text-danger" />Saídas</span>
-            <span className="font-display font-semibold text-[28px] leading-none tracking-tight">{brl(stats.totalExpense)}</span>
+            <span className="font-display font-semibold text-[28px] min-[87.5rem]:max-2xl:text-[24px] leading-none tracking-tight">{brl(stats.totalExpense)}</span>
             <span className="text-[13px] text-text-secondary">Previsto: <span className="text-foreground font-medium">{brl(stats.predictedExpense)}</span></span>
             <span className="text-xs text-text-secondary">{brl(toPay)} ainda a pagar</span>
           </div>
 
-          <div className="card !p-5 flex flex-col gap-2.5">
+          <div className="card !p-5 lg:col-span-3 min-[87.5rem]:col-span-1 flex flex-col gap-2.5">
             <span className="tag-mono flex items-center gap-2"><CreditCard className="w-3.5 h-3.5" />Faturas de cartão</span>
-            <span className="font-display font-semibold text-[28px] leading-none tracking-tight">{brl(stats.cardSpending)}</span>
+            <span className="font-display font-semibold text-[28px] min-[87.5rem]:max-2xl:text-[24px] leading-none tracking-tight">{brl(stats.cardSpending)}</span>
             <span className="text-[13px] text-text-secondary">
               {cardBillReminders.length > 0
                 ? <>{cardBillReminders.length} {cardBillReminders.length > 1 ? 'faturas' : 'fatura'} a pagar: <span className="text-foreground font-medium">{brl(cardsToPay)}</span></>
@@ -1472,15 +1368,127 @@ export default function DashboardPage() {
             <span className="text-xs text-text-secondary">{brl(totalDebt)} parcelado nos próximos meses</span>
           </div>
 
-          <div className="card !p-5 flex flex-col gap-2.5 sm:col-span-2 lg:col-span-1">
+          <div className="card !p-5 flex flex-col gap-2.5 sm:col-span-2 lg:col-span-3 min-[87.5rem]:col-span-1">
             <span className="tag-mono flex items-center gap-2"><span className="w-2 h-2 rounded-[2px] bg-invest" />Investido no mês</span>
-            <span className="font-display font-semibold text-[28px] leading-none tracking-tight text-invest-text">{brl(stats.currentMonthInvested)}</span>
+            <span className="font-display font-semibold text-[28px] min-[87.5rem]:max-2xl:text-[24px] leading-none tracking-tight text-invest-text">{brl(stats.currentMonthInvested)}</span>
             <div className="h-1.5 rounded-full bg-white/[0.07]">
               <div className="h-full rounded-full bg-invest" style={{ width: `${Math.min(100, investPct)}%` }} />
             </div>
             <span className="text-xs text-text-secondary">
               {investPct}% da renda{stats.currentMonthYield > 0 ? ` · rendeu ${brl(stats.currentMonthYield)}` : ''} · patrimônio {brl(stats.totalInvested, 0)}
             </span>
+          </div>
+        </section>
+
+        {/* Avisos, comida à vista e cartões: três blocos da mesma altura, com rolagem por dentro */}
+        <section className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
+          <div className="card !p-5 flex flex-col gap-3 max-h-[400px] lg:max-h-none lg:h-[400px]">
+            <h2 className="tag-mono flex items-center gap-2 h-9">
+              <BellRing className={`w-3.5 h-3.5 ${overdueCount > 0 ? 'text-danger' : 'text-accent'}`} />Vencimentos
+            </h2>
+            {dueSoon.length === 0 ? (
+              <p className="text-sm text-text-secondary">
+                {isThisMonth ? `Nada vencido nem vencendo nos próximos ${DUE_WINDOW} dias.` : 'Os avisos aparecem no mês atual.'}
+              </p>
+            ) : (
+              <>
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[13px] text-text-secondary">
+                    {overdueCount > 0 && <span className="text-danger font-medium">{overdueCount} {overdueCount === 1 ? 'vencida' : 'vencidas'}</span>}
+                    {overdueCount > 0 && upcomingCount > 0 && ' · '}
+                    {upcomingCount > 0 && `${upcomingCount} nos próximos ${DUE_WINDOW} dias`}
+                  </span>
+                  <span className="font-display font-extrabold text-[30px] leading-none tracking-tight">{brl(dueSoonTotal)}</span>
+                </div>
+                <ul className="flex-1 min-h-0 overflow-y-auto -mr-2 pr-2 flex flex-col divide-y divide-white/[0.06]">
+                  {dueSoon.map(item => {
+                    const late = item.date < todayStr;
+                    return (
+                      <li key={`due-${item.kind}-${item.key}`} className="flex items-center gap-3 py-2.5">
+                        <div className="flex-1 min-w-0">
+                          <div className="text-sm font-medium truncate" title={item.name}>{item.name}</div>
+                          <div className={`text-xs ${late ? 'text-danger' : 'text-text-secondary'}`}>
+                            {item.date.slice(8, 10)}/{item.date.slice(5, 7)} · {dueLabel(item.date)}
+                          </div>
+                        </div>
+                        <span className="text-sm font-semibold whitespace-nowrap">{brl(item.amount)}</span>
+                        {item.infoOnly ? (
+                          <span className="w-9 h-9 shrink-0 rounded-full border border-dashed border-white/[0.16] text-text-secondary flex items-center justify-center" title="Conta do mês que vem: dá baixa quando o mês virar">
+                            <BellRing className="w-3.5 h-3.5" />
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => openPayConfirm(item)}
+                            className="w-9 h-9 shrink-0 rounded-full border border-white/[0.16] text-accent hover:bg-accent hover:text-on-accent hover:border-accent flex items-center justify-center transition-colors cursor-pointer"
+                            aria-label={`${item.doneLabel}: ${item.name}`}
+                            title={item.doneLabel}
+                          >
+                            <Check className="w-4 h-4" strokeWidth={2.4} />
+                          </button>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
+            )}
+          </div>
+
+          <FoodCashCard />
+
+          <div className="card !p-5 flex flex-col gap-3 max-h-[400px] lg:max-h-none lg:h-[400px] lg:col-span-2 xl:col-span-1">
+            <h2 className="tag-mono flex items-center gap-2 h-9"><CreditCard className="w-3.5 h-3.5 text-accent" />Cartões de crédito</h2>
+            {cardsOverview.length === 0 ? (
+              <p className="text-sm text-text-secondary">
+                Nenhum cartão cadastrado. <Link href="/cadastros" className="text-accent hover:underline">Cadastrar</Link>
+              </p>
+            ) : (
+              <>
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[13px] text-text-secondary">Gasto nas faturas abertas</span>
+                  <span className="font-display font-extrabold text-[30px] leading-none tracking-tight">
+                    {brl(cardsOverview.reduce((sum, c) => sum + c.open, 0))}
+                  </span>
+                </div>
+                <ul className="flex-1 min-h-0 overflow-y-auto -mr-2 pr-2 flex flex-col divide-y divide-white/[0.06]">
+                  {cardsOverview.map(c => {
+                    const used = c.limit > 0 ? Math.min(100, Math.round((((c.isPaid ? 0 : c.bill) + c.future) / c.limit) * 100)) : null;
+                    const ddmm = (d: string) => d.slice(8, 10) + '/' + d.slice(5, 7);
+                    return (
+                      <li key={c.id} className="flex flex-col gap-1 py-2.5">
+                        <div className="flex justify-between items-baseline gap-3 text-sm">
+                          <span className="flex items-center gap-2 min-w-0">
+                            <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: cardColor(c.name) }} />
+                            <span className="font-medium truncate">{c.name}</span>
+                          </span>
+                          <span className="font-semibold whitespace-nowrap">{brl(c.open)}</span>
+                        </div>
+                        <div className="flex justify-between gap-3 text-xs text-text-secondary">
+                          <span>Aberta desde {ddmm(c.openStart)}</span>
+                          <span>vence {ddmm(c.openDue)}</span>
+                        </div>
+                        <div className="flex justify-between gap-3 text-xs text-text-secondary">
+                          <span title={c.dueDate ? 'Valor informado pelo banco' : 'Valor estimado pelos lançamentos'}>
+                            Fatura do mês{c.dueDate ? '' : ' (estimada)'}: {brl(c.bill)}
+                          </span>
+                          <span className={c.isPaid ? 'text-accent' : c.bill > 0 ? 'text-foreground font-medium' : ''}>
+                            {c.isPaid ? 'Paga' : c.bill > 0 ? 'A pagar' : 'Sem gastos'}
+                          </span>
+                        </div>
+                        {used !== null && (
+                          <div className="flex items-center gap-2 text-xs text-text-secondary">
+                            <div className="h-1.5 flex-1 rounded-full bg-white/[0.07]">
+                              <div className={`h-full rounded-full ${used >= 90 ? 'bg-danger' : 'bg-accent'}`} style={{ width: `${used}%` }} />
+                            </div>
+                            {used}% de {brl(c.limit, 0)}
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              </>
+            )}
           </div>
         </section>
 
@@ -1900,44 +1908,8 @@ export default function DashboardPage() {
             )}
           </div>
 
-          {/* Gastos por cartão */}
-          <div className="card xl:col-span-4 xl:self-stretch flex flex-col gap-4">
-            <div className="flex justify-between items-baseline gap-3">
-              <h2 className="font-semibold text-[22px]">Gastos por cartão</h2>
-              <span className="font-display font-semibold text-lg">{brl(stats.cardSpending)}</span>
-            </div>
-            <p className="text-xs text-text-secondary -mt-2">Distribuição da fatura atual</p>
-            {cardBreakdown.length === 0 ? (
-              <p className="text-sm text-text-secondary py-6">Nenhum gasto no cartão neste ciclo.</p>
-            ) : (
-              <div className="grid grid-cols-[150px_minmax(0,1fr)] gap-5 items-center">
-                <div className="h-[150px]">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie data={cardBreakdown} innerRadius={48} outerRadius={70} paddingAngle={2} dataKey="value" stroke={cc.surface} strokeWidth={2}>
-                        {cardBreakdown.map((c: any) => <Cell key={c.name} fill={cardColor(c.name)} />)}
-                      </Pie>
-                      <Tooltip {...tooltipStyle} />
-                    </PieChart>
-                  </ResponsiveContainer>
-                </div>
-                <div className="flex flex-col gap-3">
-                  {cardBreakdown.map((c: any) => (
-                    <div key={c.name} className="flex justify-between gap-2 text-sm">
-                      <span className="flex items-center gap-2 min-w-0">
-                        <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: cardColor(c.name) }} />
-                        <span className="truncate">{c.name}</span>
-                      </span>
-                      <span className="font-semibold whitespace-nowrap">{brl(c.value)}</span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
           {/* Dívida parcelada */}
-          <div className="card xl:col-span-4 xl:self-stretch flex flex-col gap-4">
+          <div className="card xl:col-span-6 xl:self-stretch flex flex-col gap-4">
             <div>
               <h2 className="font-semibold text-[22px]">Dívida parcelada</h2>
               <p className="text-xs text-text-secondary mt-1">Compromisso futuro nos cartões, depois da fatura atual</p>
@@ -1969,7 +1941,7 @@ export default function DashboardPage() {
           </div>
 
           {/* Orçamentos */}
-          <div className="card xl:col-span-4 xl:self-stretch flex flex-col gap-4">
+          <div className="card xl:col-span-6 xl:self-stretch flex flex-col gap-4">
             <div className="flex flex-wrap justify-between items-baseline gap-3">
               <div>
                 <h2 className="font-semibold text-[22px]">Orçamentos por categoria</h2>
@@ -2030,57 +2002,6 @@ export default function DashboardPage() {
               </div>
             </div>
           )}
-
-          {/* Cartões */}
-          <div className="card xl:col-span-12 flex flex-col gap-3">
-            <h2 className="font-semibold text-[22px]">Cartões</h2>
-            {cardsOverview.length === 0 ? (
-              <p className="text-sm text-text-secondary py-6">
-                Nenhum cartão cadastrado. <Link href="/cadastros" className="text-accent hover:underline">Cadastrar</Link>
-              </p>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
-                {cardsOverview.map(c => {
-                  const used = c.limit > 0 ? Math.min(100, Math.round((((c.isPaid ? 0 : c.bill) + c.future) / c.limit) * 100)) : null;
-                  const ddmm = (d: string) => d.slice(8, 10) + '/' + d.slice(5, 7);
-                  const status = c.isPaid ? 'Paga' : c.bill > 0 ? 'A pagar' : 'Sem gastos';
-                  return (
-                    <div key={c.id} className="border border-white/[0.10] rounded-[14px] p-3.5 flex flex-col gap-2">
-                      <div className="flex justify-between gap-2 text-sm">
-                        <span className="flex items-center gap-2 min-w-0">
-                          <span className="w-2.5 h-2.5 rounded-[3px] shrink-0" style={{ backgroundColor: cardColor(c.name) }} />
-                          <span className="font-semibold truncate">{c.name}</span>
-                        </span>
-                        <span className="font-mono text-[11px] text-text-secondary whitespace-nowrap">
-                          FECHA {String(c.closingDay).padStart(2, '0')} · VENCE {String(c.dueDay).padStart(2, '0')}
-                        </span>
-                      </div>
-                      <div className="flex justify-between items-baseline gap-2">
-                        <span className="font-display font-semibold text-xl tracking-tight">{brl(c.bill)}</span>
-                        <span className={`text-xs ${c.isPaid ? 'text-accent' : 'text-text-secondary'}`}>{status}</span>
-                      </div>
-                      <span className="text-[11px] text-text-secondary -mt-1.5">
-                        {c.dueDate ? `Fatura de ${ddmm(c.dueDate)} · valor do banco` : 'Fatura do mês · estimada'}
-                      </span>
-                      <div className="flex justify-between items-baseline gap-2 border-t border-white/[0.07] pt-2">
-                        <span className="text-xs text-text-secondary">Aberta desde {ddmm(c.openStart)} · vence {ddmm(c.openDue)}</span>
-                        <span className="font-semibold text-sm whitespace-nowrap">{brl(c.open)}</span>
-                      </div>
-                      {used !== null && (
-                        <>
-                          <div className="h-1.5 rounded-full bg-white/[0.07]">
-                            <div className={`h-full rounded-full ${used >= 90 ? 'bg-danger' : 'bg-accent'}`} style={{ width: `${used}%` }} />
-                          </div>
-                          <span className="text-xs text-text-secondary">{used}% de {brl(c.limit, 0)} do limite</span>
-                        </>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
         </section>
       </div>
 

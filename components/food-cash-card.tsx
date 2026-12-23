@@ -8,7 +8,6 @@ import { supabase } from '@/lib/supabase';
 import { FOOD_CASH_CYCLE_DAY, getSpendingCycle, isFoodCashCategory } from '@/lib/finance';
 
 const brl = (n: number) => n.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
-const PREVIEW = 3;
 
 interface Item { id: string; description: string; amount: number; date: string; status: string }
 
@@ -19,7 +18,6 @@ interface Item { id: string; description: string; amount: number; date: string; 
 export default function FoodCashCard() {
   const [today] = useState(() => startOfDay(new Date()));
   const [offset, setOffset] = useState(0); // 0 = ciclo atual, -1 = anterior…
-  const [showAll, setShowAll] = useState(false);
   const [status, setStatus] = useState<'loading' | 'ready' | 'missing' | 'error'>('loading');
   const [limit, setLimit] = useState<number | null>(null);
   const [items, setItems] = useState<Item[]>([]);
@@ -53,7 +51,7 @@ export default function FoodCashCard() {
   }, [startStr, endStr]);
 
   if (status === 'missing') return null;
-  if (status === 'loading') return <div className="card skeleton h-[220px]" />;
+  if (status === 'loading') return <div className="card skeleton h-[400px]" />;
 
   const spent = items.reduce((sum, i) => sum + i.amount, 0);
   const left = limit === null ? null : limit - spent;
@@ -61,12 +59,11 @@ export default function FoodCashCard() {
   const pct = limit ? Math.round((spent / limit) * 100) : 0;
   const daysLeft = offset === 0 ? differenceInCalendarDays(end, today) + 1 : 0;
   const barColor = over ? 'bg-danger' : 'bg-accent';
-  const visible = showAll ? items : items.slice(0, PREVIEW);
 
-  const go = (delta: number) => { setStatus('loading'); setShowAll(false); setOffset(o => o + delta); };
+  const go = (delta: number) => { setStatus('loading'); setOffset(o => o + delta); };
 
   return (
-    <section className="card !p-5 flex flex-col gap-4">
+    <section className="card !p-5 flex flex-col gap-3 max-h-[400px] lg:max-h-none lg:h-[400px]">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="tag-mono flex items-center gap-2"><UtensilsCrossed className="w-3.5 h-3.5 text-accent" />Comida à vista</h2>
         <div className="flex items-center text-sm">
@@ -89,7 +86,7 @@ export default function FoodCashCard() {
               <span className="text-[13px] text-text-secondary">
                 {left === null ? 'Gasto no ciclo' : over ? 'Passou do limite' : offset === 0 ? 'Ainda dá para gastar' : 'Sobrou'}
               </span>
-              <span className={`font-display font-extrabold text-[36px] leading-none tracking-tight ${over ? 'text-danger' : 'text-accent'}`}>
+              <span className={`font-display font-extrabold text-[30px] leading-none tracking-tight ${over ? 'text-danger' : 'text-accent'}`}>
                 {brl(left === null ? spent : Math.abs(left))}
               </span>
             </div>
@@ -115,8 +112,8 @@ export default function FoodCashCard() {
           )}
 
           {items.length > 0 ? (
-            <ul className="flex flex-col divide-y divide-white/[0.06]">
-              {visible.map(i => (
+            <ul className="flex-1 min-h-0 overflow-y-auto -mr-2 pr-2 flex flex-col divide-y divide-white/[0.06]">
+              {items.map(i => (
                 <li key={i.id} className="flex items-center justify-between gap-3 py-2 text-sm">
                   <span className="min-w-0 truncate">
                     <span className="text-text-secondary font-mono text-xs mr-2">{format(parseISO(i.date), 'dd/MM')}</span>
@@ -131,14 +128,7 @@ export default function FoodCashCard() {
             <p className="text-sm text-text-secondary">Nenhum gasto de comida à vista neste ciclo.</p>
           )}
 
-          <div className="flex items-center justify-between gap-3 text-[13px]">
-            {items.length > PREVIEW ? (
-              <button onClick={() => setShowAll(v => !v)} className="text-text-secondary hover:text-foreground underline underline-offset-2 cursor-pointer">
-                {showAll ? 'Mostrar menos' : `Ver os ${items.length} gastos`}
-              </button>
-            ) : <span />}
-            <Link href="/saidas" className="text-text-secondary hover:text-foreground underline underline-offset-2">Lançar gasto</Link>
-          </div>
+          <Link href="/saidas" className="self-start text-[13px] text-text-secondary hover:text-foreground underline underline-offset-2">Lançar gasto</Link>
         </>
       )}
     </section>
