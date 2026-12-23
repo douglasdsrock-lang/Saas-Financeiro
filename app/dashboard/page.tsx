@@ -37,7 +37,7 @@ import {
 import { supabase, getHouseholdUser } from '@/lib/supabase';
 import { handleSupabaseError } from '@/lib/utils';
 import { format, startOfMonth, endOfMonth, subMonths, addMonths, subDays, addDays, isSameMonth, differenceInCalendarDays, parseISO } from 'date-fns';
-import { getBillCycle, clampedDate } from '@/lib/finance';
+import { getBillCycle, clampedDate, isFoodCashCategory } from '@/lib/finance';
 import BankLogo from '@/components/bank-logo';
 import { useChartColors } from '@/components/theme-provider';
 import { ptBR } from 'date-fns/locale';
@@ -835,7 +835,8 @@ export default function DashboardPage() {
       ];
 
       const activeBudgetsData = categories
-        .filter((c: any) => budgets[c.id] !== undefined)
+        // Comida a Vista fica fora: segue o ciclo do dia 15 e tem quadro próprio no topo
+        .filter((c: any) => budgets[c.id] !== undefined && !isFoodCashCategory(c.name))
         .map((c: any) => {
           const limit = budgets[c.id];
           const spent = budgetExpenses
@@ -1366,6 +1367,9 @@ export default function DashboardPage() {
           </div>
         </header>
 
+        {/* Comida à vista: gasto e disponível no ciclo do dia 15 */}
+        <FoodCashCard />
+
         {/* Aviso de vencimento */}
         {showDueAlert && (
           <section
@@ -1479,9 +1483,6 @@ export default function DashboardPage() {
             </span>
           </div>
         </section>
-
-        {/* Comida à vista (categoria em destaque) */}
-        <FoodCashCard month={currentDate} />
 
         <section className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
           {/* Fluxo do mês */}
