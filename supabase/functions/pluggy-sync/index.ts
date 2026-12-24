@@ -465,12 +465,14 @@ async function syncUser(userId: string, sources: any[]) {
           }
           // Pagamento que o cartão recebeu: lança "Pagamento Fatura <cartão>", igual ao botão Pagar fatura,
           // para a fatura aparecer paga no app. A saída na conta continua escondida (não conta duas vezes).
+          // O banco manda esse crédito como pendente até a fatura aberta fechar, e a movimentação só passa aqui uma vez:
+          // por isso o pendente também vale.
           if (isCard && link.credit_card_id) {
             const card = (cards.data ?? []).find((c: Row) => c.id === link.credit_card_id);
             const other = (cats.data ?? []).filter((c: Row) => c.type === 'expense');
             const categoryId = other.find((c: Row) => plain(c.name).includes('outros'))?.id ?? other.find((c: Row) => plain(c.name).includes('cartao'))?.id ?? other[0]?.id ?? null;
             for (const r of rows) {
-              if (r.direction !== 'in' || r.reason !== 'Pagamento da fatura' || r.pending || !card) continue;
+              if (r.direction !== 'in' || r.reason !== 'Pagamento da fatura' || !card) continue;
               const already = expenses.some(e => e.credit_card_id === card.id && !CARD.includes(e.payment_method)
                 && Math.abs(Number(e.amount) - r.amount) < 0.01 && daysBetween(String(e.date).slice(0, 10), r.date) <= 10);
               if (already) continue;
