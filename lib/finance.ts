@@ -36,3 +36,19 @@ export function splitIntoInstallments(total: number, count: number): number[] {
 export function installmentDate(baseDate: Date, index: number): string {
   return format(addMonths(baseDate, index), 'yyyy-MM-dd');
 }
+
+/** Dia em que começa o ciclo de gastos de "Comida a Vista" (vai até a véspera no mês seguinte). */
+export const FOOD_CASH_CYCLE_DAY = 15;
+
+/** Categoria com quadro próprio no Início; aceita "Comida a Vista" e "Comida à vista". */
+export function isFoodCashCategory(name: string): boolean {
+  return name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim() === 'comida a vista';
+}
+
+/** Ciclo mensal que contém `date`, começando no dia `startDay` (ex.: 15 → de 15/12 a 14/01). */
+export function getSpendingCycle(date: Date, startDay: number): { start: Date; end: Date } {
+  const thisMonth = clampedDate(date.getFullYear(), date.getMonth(), startDay);
+  const start = date >= thisMonth ? thisMonth : clampedDate(date.getFullYear(), date.getMonth() - 1, startDay);
+  const end = addDays(clampedDate(start.getFullYear(), start.getMonth() + 1, startDay), -1);
+  return { start, end };
+}

@@ -20,6 +20,8 @@ import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/hooks/use-auth';
 import { cn } from '@/lib/utils';
 import { useTheme } from '@/components/theme-provider';
+import PushButton from '@/components/push-button';
+import InstallButton from '@/components/install-button';
 
 interface SidebarLayoutProps {
   children: React.ReactNode;
@@ -169,6 +171,8 @@ export default function SidebarLayout({ children }: SidebarLayoutProps) {
         </nav>
 
         <div className="mt-auto pt-5 border-t border-white/[0.08] flex flex-col gap-2">
+          <InstallButton collapsed={collapsed} />
+          <PushButton variant="sidebar" collapsed={collapsed} />
           <ThemeSwitch collapsed={collapsed} />
           <div className={cn('flex items-center gap-3', collapsed ? 'justify-center' : 'px-2')} title={collapsed ? user?.email : undefined}>
             <div className="w-9 h-9 rounded-full bg-white/[0.06] border border-white/[0.12] flex items-center justify-center font-semibold text-sm shrink-0">
@@ -200,6 +204,8 @@ export default function SidebarLayout({ children }: SidebarLayoutProps) {
         <header className="lg:hidden print:hidden h-16 bg-background/90 backdrop-blur-lg border-b border-white/[0.08] flex items-center justify-between px-5 sticky top-0 z-40">
           <Logo compact />
           <div className="flex items-center gap-1">
+          <InstallButton variant="icon" />
+          <PushButton variant="icon" />
           <ThemeSwitch collapsed />
           <button
             onClick={signOut}
