@@ -463,6 +463,29 @@ async function syncUser(userId: string, sources: any[]) {
             const { error: se } = await admin.from(s.table).update(patch).eq('id', s.id).eq('status', 'pending');
             if (se) console.error('settle', s.id, se.message);
           }
+          // Pagamento que o cartão recebeu: lança "Pagamento Fatura <cartão>", igual ao botão Pagar fatura,
+          // para a fatura aparecer paga no app. A saída na conta continua escondida (não conta duas vezes).
+          // O banco manda esse crédito como pendente até a fatura aberta fechar, e a movimentação só passa aqui uma vez:
+          // por isso o pendente também vale.
+          if (isCard && link.credit_card_id) {
+            const card = (cards.data ?? []).find((c: Row) => c.id === link.credit_card_id);
+            const other = (cats.data ?? []).filter((c: Row) => c.type === 'expense');
+            const categoryId = other.find((c: Row) => plain(c.name).includes('outros'))?.id ?? other.find((c: Row) => plain(c.name).includes('cartao'))?.id ?? other[0]?.id ?? null;
+            for (const r of rows) {
+              if (r.direction !== 'in' || r.reason !== 'Pagamento da fatura' || !card) continue;
+              const already = expenses.some(e => e.credit_card_id === card.id && !CARD.includes(e.payment_method)
+                && Math.abs(Number(e.amount) - r.amount) < 0.01 && daysBetween(String(e.date).slice(0, 10), r.date) <= 10);
+              if (already) continue;
+              const payload = {
+                user_id: userId, description: `Pagamento Fatura ${card.name}`, amount: r.amount, date: `${r.date}T12:00:00`,
+                category_id: categoryId, person_id: card.holder_id ?? link.person_id ?? null, payment_method: 'Pix',
+                credit_card_id: card.id, is_fixed: false, status: 'paid', notes: '[Open Finance] baixa da fatura',
+              };
+              const { data: made, error: pe } = await admin.from('expenses').insert(payload).select('id, description, amount, date, status, payment_method, credit_card_id').single();
+              if (pe) console.error('fatura paga', pe.message);
+              else if (made) expenses.push(made);
+            }
+          }
           let launched = 0;
           for (const r of autoRows) {
             try { if (await launch(userId, r, link, bills, recIncomes)) launched++; }
@@ -580,6 +603,18 @@ async function applyInvestments(userId: string, appInv: Row[], links: Row[], pen
     const target = ls.reduce((s, l) => s + Number(l.use_gross ? l.gross : l.balance), 0);
     const diff = r2(target - rows.reduce((s, r) => s + signed(r), 0));
     if (Math.abs(diff) < 0.01) continue;
+    // Queda grande sem nenhum resgate informado: costuma ser falha do banco no Open Finance (em 25/12/2026 o Inter
+    // passou a mandar saldo 0 nos CDBs). Mantém o último saldo e deixa um aviso, em vez de lançar rendimento negativo.
+    const ledger = r2(target - diff);
+    if (diff < -Math.max(50, ledger * 0.02)) {
+      const noteRef = `investimento-queda:${asset}:${today.slice(0, 7)}`;
+      const { data: seen } = await admin.from('assistant_notes').select('id').eq('ref', noteRef).limit(1);
+      if (!seen?.length) await admin.from('assistant_notes').insert({
+        kind: 'aviso', ref: noteRef, status: 'open',
+        text: `${asset}: o banco informou um saldo bem menor que o do app, sem resgate. O app manteve o saldo anterior. Confirmar com o Douglas se houve retirada.`,
+      });
+      continue;
+    }
     const ref = `saldo:${asset}:${today.slice(0, 7)}`;
     const cur = rows.find(r => r.pluggy_ref === ref);
     if (cur) {

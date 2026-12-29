@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useRouter } from 'next/navigation';
-import { Wallet, AlertCircle } from 'lucide-react';
+import { Wallet, AlertCircle, Eye, EyeOff } from 'lucide-react';
 import { toast } from '@/components/toast';
 
 export default function LoginPage() {
@@ -11,6 +11,7 @@ export default function LoginPage() {
   const [error, setError] = useState<string | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [isSignUp, setIsSignUp] = useState(false);
   const router = useRouter();
 
@@ -96,14 +97,29 @@ export default function LoginPage() {
           </div>
           <div className="space-y-2">
             <label className="text-xs font-bold text-text-secondary tracking-wider uppercase ml-1">Senha</label>
-            <input
-              type="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              className="input-field"
-              placeholder="••••••••"
-              required
-            />
+            <div className="relative">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="input-field !pr-12 [&::-ms-reveal]:hidden"
+                placeholder="••••••••"
+                autoComplete={isSignUp ? 'new-password' : 'current-password'}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword(v => !v)}
+                aria-label={showPassword ? 'Esconder senha' : 'Mostrar senha'}
+                title={showPassword ? 'Esconder senha' : 'Mostrar senha'}
+                className="absolute inset-y-0 right-0 w-12 flex items-center justify-center text-text-secondary hover:text-foreground transition-colors cursor-pointer"
+              >
+                {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+              </button>
+            </div>
           </div>
 
           <button

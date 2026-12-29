@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { Bell, BellRing, Send, BellOff, Smartphone } from 'lucide-react';
 import Modal from '@/components/ui/modal';
 import { supabase } from '@/lib/supabase';
+import { cn } from '@/lib/utils';
 import { toast } from '@/components/toast';
 
 type Status = 'loading' | 'unsupported' | 'ios-install' | 'denied' | 'off' | 'on';
@@ -19,11 +20,23 @@ function urlBase64ToUint8Array(base64: string) {
   return Uint8Array.from(raw, c => c.charCodeAt(0));
 }
 
-/** Botão "Avisos" do Dashboard: liga/desliga a notificação push de contas a vencer neste aparelho. */
-export default function PushButton() {
+type Variant = 'toolbar' | 'sidebar' | 'icon';
+
+/** Botão de avisos: liga/desliga as notificações push (contas a vencer e assistente) neste aparelho. */
+export default function PushButton({ variant = 'toolbar', collapsed = false }: { variant?: Variant; collapsed?: boolean }) {
   const [open, setOpen] = useState(false);
   const [status, setStatus] = useState<Status>('loading');
   const [busy, setBusy] = useState(false);
+
+  // Grava (ou regrava) este aparelho na lista de quem recebe notificações
+  const saveSub = async (sub: PushSubscription) => {
+    const j = sub.toJSON() as { endpoint: string; keys: { p256dh: string; auth: string } };
+    const { error } = await supabase.from('push_subscriptions').upsert(
+      { endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, user_agent: navigator.userAgent.slice(0, 200) },
+      { onConflict: 'endpoint' }
+    );
+    if (error) throw error;
+  };
 
   const refresh = async () => {
     if (typeof window === 'undefined' || !('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
@@ -33,10 +46,11 @@ export default function PushButton() {
     if (Notification.permission === 'denied') { setStatus('denied'); return; }
     const reg = await navigator.serviceWorker.getRegistration('/');
     const sub = reg ? await reg.pushManager.getSubscription() : null;
+    if (sub) await saveSub(sub).catch(() => {});
     setStatus(sub ? 'on' : 'off');
   };
 
-  useEffect(() => { refresh(); }, []);
+  useEffect(() => { refresh(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const sendTest = async (quiet = false) => {
     const { data, error } = await supabase.functions.invoke('avisos-vencimento', { body: { test: true } });
@@ -56,12 +70,7 @@ export default function PushButton() {
       await navigator.serviceWorker.ready;
       const sub = (await reg.pushManager.getSubscription()) ||
         (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlBase64ToUint8Array(key) }));
-      const j = sub.toJSON() as { endpoint: string; keys: { p256dh: string; auth: string } };
-      const { error } = await supabase.from('push_subscriptions').upsert(
-        { endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth, user_agent: navigator.userAgent.slice(0, 200) },
-        { onConflict: 'endpoint' }
-      );
-      if (error) throw error;
+      await saveSub(sub);
       setStatus('on');
       toast.success('Avisos ativados neste aparelho.');
       await sendTest(true);
@@ -93,20 +102,46 @@ export default function PushButton() {
 
   return (
     <>
-      <button
-        onClick={() => setOpen(true)}
-        className="btn-secondary !py-0 h-11 inline-flex items-center gap-1.5 text-sm"
-        aria-label="Avisos no celular"
-        title={on ? 'Avisos ativados neste aparelho' : 'Ativar avisos no celular'}
-      >
-        {on ? <BellRing className="w-4 h-4 text-accent" /> : <Bell className="w-4 h-4" />} Avisos
-      </button>
+      {variant === 'toolbar' && (
+        <button
+          onClick={() => setOpen(true)}
+          className="btn-secondary !py-0 h-11 inline-flex items-center gap-1.5 text-sm"
+          aria-label="Avisos no celular"
+          title={on ? 'Avisos ativados neste aparelho' : 'Ativar avisos no celular'}
+        >
+          {on ? <BellRing className="w-4 h-4 text-accent" /> : <Bell className="w-4 h-4" />} Avisos
+        </button>
+      )}
+      {variant === 'icon' && (
+        <button
+          onClick={() => setOpen(true)}
+          className="w-10 h-10 rounded-full text-text-secondary hover:text-foreground flex items-center justify-center cursor-pointer"
+          aria-label={on ? 'Notificações ativadas' : 'Ativar notificações'}
+          title={on ? 'Notificações ativadas' : 'Ativar notificações'}
+        >
+          {on ? <BellRing className="w-5 h-5 text-accent" /> : <Bell className="w-5 h-5" />}
+        </button>
+      )}
+      {variant === 'sidebar' && (
+        <button
+          onClick={() => setOpen(true)}
+          title={collapsed ? (on ? 'Notificações ativadas' : 'Ativar notificações') : undefined}
+          aria-label={on ? 'Notificações ativadas' : 'Ativar notificações'}
+          className={cn(
+            'flex items-center rounded-full text-sm text-text-secondary hover:text-foreground hover:bg-white/[0.05] transition-colors cursor-pointer',
+            collapsed ? 'justify-center w-12 h-12 mx-auto' : 'gap-2.5 px-4 py-2.5'
+          )}
+        >
+          {on ? <BellRing className="w-4 h-4 shrink-0 text-accent" /> : <Bell className="w-4 h-4 shrink-0" />}
+          {!collapsed && <span>{on ? 'Notificações ativadas' : 'Ativar notificações'}</span>}
+        </button>
+      )}
 
       <Modal isOpen={open} onClose={() => setOpen(false)} title="Avisos no celular">
         <div className="space-y-4 text-sm">
           <p className="text-text-secondary">
-            Todo dia às 8h chega uma notificação para cada conta a pagar e cada recebimento que vence nos próximos 3 dias
-            (ou que atrasou na última semana). Se não tiver nada, não chega nada.
+            Todo dia de manhã chegam os avisos de contas e recebimentos que vencem nos próximos 3 dias (ou que atrasaram)
+            e o resumo do assistente financeiro.
           </p>
 
           {status === 'loading' && <div className="skeleton h-11 rounded-xl" />}

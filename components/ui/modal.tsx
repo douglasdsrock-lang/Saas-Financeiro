@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
@@ -14,21 +15,24 @@ interface ModalProps {
 
 export default function Modal({ isOpen, onClose, title, children, maxWidth = 'max-w-md' }: ModalProps) {
   useEffect(() => {
-    if (isOpen) {
-      document.body.style.overflow = 'hidden';
-    } else {
-      document.body.style.overflow = 'unset';
-    }
+    // Fechada não mexe na rolagem: outra janela pode estar aberta na mesma tela
+    if (!isOpen) return;
+    document.body.style.overflow = 'hidden';
     // Esc fecha a janela
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
-    if (isOpen) window.addEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey);
     return () => {
       document.body.style.overflow = 'unset';
       window.removeEventListener('keydown', onKey);
     };
   }, [isOpen, onClose]);
 
-  return (
+  // Renderiza direto no <body>: dentro do topo fixo (com blur) a janela ficava presa e cortada no celular
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
+  if (!mounted) return null;
+
+  return createPortal(
     <AnimatePresence>
       {isOpen && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
@@ -49,6 +53,7 @@ export default function Modal({ isOpen, onClose, title, children, maxWidth = 'ma
               <h3 className="text-xl font-display font-black tracking-tight text-white">{title}</h3>
               <button 
                 onClick={onClose}
+                aria-label="Fechar"
                 className="p-2 hover:bg-white/5 rounded-xl text-text-secondary hover:text-white transition-all cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -60,6 +65,7 @@ export default function Modal({ isOpen, onClose, title, children, maxWidth = 'ma
           </motion.div>
         </div>
       )}
-    </AnimatePresence>
+    </AnimatePresence>,
+    document.body
   );
 }
