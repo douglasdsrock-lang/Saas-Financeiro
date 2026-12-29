@@ -603,6 +603,18 @@ async function applyInvestments(userId: string, appInv: Row[], links: Row[], pen
     const target = ls.reduce((s, l) => s + Number(l.use_gross ? l.gross : l.balance), 0);
     const diff = r2(target - rows.reduce((s, r) => s + signed(r), 0));
     if (Math.abs(diff) < 0.01) continue;
+    // Queda grande sem nenhum resgate informado: costuma ser falha do banco no Open Finance (em 25/12/2026 o Inter
+    // passou a mandar saldo 0 nos CDBs). Mantém o último saldo e deixa um aviso, em vez de lançar rendimento negativo.
+    const ledger = r2(target - diff);
+    if (diff < -Math.max(50, ledger * 0.02)) {
+      const noteRef = `investimento-queda:${asset}:${today.slice(0, 7)}`;
+      const { data: seen } = await admin.from('assistant_notes').select('id').eq('ref', noteRef).limit(1);
+      if (!seen?.length) await admin.from('assistant_notes').insert({
+        kind: 'aviso', ref: noteRef, status: 'open',
+        text: `${asset}: o banco informou um saldo bem menor que o do app, sem resgate. O app manteve o saldo anterior. Confirmar com o Douglas se houve retirada.`,
+      });
+      continue;
+    }
     const ref = `saldo:${asset}:${today.slice(0, 7)}`;
     const cur = rows.find(r => r.pluggy_ref === ref);
     if (cur) {
